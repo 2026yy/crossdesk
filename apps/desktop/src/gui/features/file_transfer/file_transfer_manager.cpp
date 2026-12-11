@@ -482,6 +482,24 @@ bool FileTransferManager::BrowserSupported(const std::string& remote) {
   return browser_supported_.count(remote) != 0;
 }
 
+std::string FileTransferManager::BrowserLocalPath() const {
+  return owner_.config_center_ ? owner_.config_center_->GetFileBrowserLocalPath()
+                              : std::string{};
+}
+
+std::string FileTransferManager::BrowserRemotePath(const std::string& remote) const {
+  return owner_.config_center_
+             ? owner_.config_center_->GetFileBrowserRemotePath(remote)
+             : std::string{};
+}
+
+void FileTransferManager::RememberBrowserPath(bool remote, const std::string& peer,
+                                              const std::string& path) {
+  if (!owner_.config_center_ || path.empty() || path == "@roots") return;
+  if (remote) owner_.config_center_->SetFileBrowserRemotePath(peer, path);
+  else owner_.config_center_->SetFileBrowserLocalPath(path);
+}
+
 bool FileTransferManager::OpenBrowser(const std::string& remote) {
   auto props = owner_.FindRemoteSession(remote);
   auto events = props ? props->peer_events_ : owner_.ControllerEvents(remote);
@@ -496,8 +514,8 @@ bool FileTransferManager::OpenBrowser(const std::string& remote) {
     browser_supported_.erase(remote);
   }
   browser_peers_[remote] = events;
-  // Opening the legacy file picker authorizes a send, not disk browsing.
-  if (browser_supported_.count(remote)) browser_opened_.insert(remote);
+  // Opening the file manager authorizes directory browse for this peer.
+  browser_opened_.insert(remote);
   return true;
 }
 

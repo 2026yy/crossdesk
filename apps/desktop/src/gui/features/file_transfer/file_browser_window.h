@@ -84,6 +84,7 @@ class FileBrowserWindow {
   bool chinese_;
   bool disconnected_ = false;
   bool show_pending_ = false;
+  bool home_fallback_tried_[2] = {false, false};
   slint::ComponentHandle<ui::FileBrowserWindow> window_ = ui::FileBrowserWindow::create();
   Pane panes_[2];
   std::shared_ptr<int> drag_owner_ = std::make_shared<int>(0);

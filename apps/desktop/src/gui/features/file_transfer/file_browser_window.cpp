@@ -190,7 +190,8 @@ FileBrowserWindow::FileBrowserWindow(FileTransferManager& transfers, std::string
     CancelDrag();
     window_->hide(); return slint::CloseRequestResponse::KeepWindowShown;
   });
-  Navigate(false, ""); Navigate(true, "");
+  Navigate(false, transfers_.BrowserLocalPath());
+  Navigate(true, transfers_.BrowserRemotePath(remote_));
 }
 void FileBrowserWindow::SetPeerName(const std::string& name) {
   const auto text = S(name.empty() ? Tr("远端设备", "Remote device") : name);
@@ -535,6 +536,13 @@ bool FileBrowserWindow::Tick() {
     if (!event.result.value("ok", false)) {
       pane.error = Error(event.result.value("error", "unknown"));
       if (request.tree) pane.expanded.erase(request.path);
+      // Remembered paths can disappear; fall back to the peer's home once.
+      if (!request.tree && !request.path.empty() && !home_fallback_tried_[request.remote]) {
+        home_fallback_tried_[request.remote] = true;
+        UpdatePane(request.remote); UpdateTree(request.remote);
+        Navigate(request.remote, "");
+        continue;
+      }
     } else {
       try {
         const auto path = event.result.at("path").get<std::string>();
@@ -577,6 +585,7 @@ bool FileBrowserWindow::Tick() {
           pane.entries = std::move(sortable); pane.error.clear(); pane.loaded = true;
           SortEntries(pane);
           pane.expanded.insert(path);
+          transfers_.RememberBrowserPath(request.remote, remote_, path);
         }
       } catch (...) { pane.error = Error("unknown"); }
     }

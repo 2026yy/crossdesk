@@ -139,16 +139,8 @@ bool RemoteInputDispatcher::IsMove(const RemoteAction& action) {
 
 unsigned RemoteInputDispatcher::MouseUpMask(const RemoteAction& action) {
   if (action.type != ControlType::mouse) return 0;
-  switch (action.m.flag) {
-    case MouseFlag::left_up:
-      return 1;
-    case MouseFlag::right_up:
-      return 2;
-    case MouseFlag::middle_up:
-      return 4;
-    default:
-      return 0;
-  }
+  const int index = MouseButtonIndex(action.m.flag);
+  return index < 0 || !IsMouseButtonUp(action.m.flag) ? 0 : 1u << index;
 }
 
 void RemoteInputDispatcher::RemoveResetsLocked() {

@@ -386,11 +386,12 @@ unsigned SessionDeviceManager::ReleaseMouseButtonMask(unsigned mask) {
   }
 #ifdef _WIN32
   std::lock_guard lock(service_mouse_mutex_);
-  for (int button = 0; button < 3; ++button) {
+  for (int button = 0; button < kMouseButtonCount; ++button) {
     const unsigned bit = 1u << button;
     if (!(service_mouse_buttons_ & mask & bit)) continue;
     const auto response = SendCrossDeskSecureDesktopMouseInput(
-        service_mouse_x_, service_mouse_y_, 0, (button + 1) * 2, 1000);
+        service_mouse_x_, service_mouse_y_, 0,
+        static_cast<int>(MouseButtonReleaseFlag(button)), 1000);
     const auto json = nlohmann::json::parse(response, nullptr, false);
     if (json.is_object() && json.value("ok", false)) {
       service_mouse_buttons_ &= ~bit;
@@ -410,7 +411,8 @@ std::string SessionDeviceManager::SendServiceMouseCommand(int x, int y,
   std::lock_guard lock(service_mouse_mutex_);
   service_mouse_x_ = x;
   service_mouse_y_ = y;
-  const unsigned bit = flag >= 1 && flag <= 6 ? 1u << ((flag - 1) / 2) : 0;
+  const int button = MouseButtonIndex(static_cast<MouseFlag>(flag));
+  const unsigned bit = button < 0 ? 0 : 1u << button;
   const unsigned previous_buttons = service_mouse_buttons_;
   // A timeout can follow successful injection. Keep downs for disconnect
   // cleanup even if the reply was lost; only clear a confirmed release.

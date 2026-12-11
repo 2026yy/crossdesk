@@ -58,7 +58,60 @@ enum MouseFlag {
   middle_up,
   wheel_vertical,
   wheel_horizontal,
+  // Side buttons. Appended so older peers keep the same flag numbers.
+  x1_down,  // Back.
+  x1_up,
+  x2_down,  // Forward.
+  x2_up,
 };
+
+inline constexpr int kMouseButtonCount = 5;
+inline constexpr unsigned kMouseButtonMask = (1u << kMouseButtonCount) - 1;
+
+inline int MouseButtonIndex(MouseFlag flag) {
+  switch (flag) {
+    case MouseFlag::left_down:
+    case MouseFlag::left_up:
+      return 0;
+    case MouseFlag::right_down:
+    case MouseFlag::right_up:
+      return 1;
+    case MouseFlag::middle_down:
+    case MouseFlag::middle_up:
+      return 2;
+    case MouseFlag::x1_down:
+    case MouseFlag::x1_up:
+      return 3;
+    case MouseFlag::x2_down:
+    case MouseFlag::x2_up:
+      return 4;
+    default:
+      return -1;
+  }
+}
+
+inline MouseFlag MouseButtonReleaseFlag(int index) {
+  switch (index) {
+    case 0:
+      return MouseFlag::left_up;
+    case 1:
+      return MouseFlag::right_up;
+    case 2:
+      return MouseFlag::middle_up;
+    case 3:
+      return MouseFlag::x1_up;
+    case 4:
+      return MouseFlag::x2_up;
+    default:
+      return MouseFlag::move;
+  }
+}
+
+inline bool IsMouseButtonUp(MouseFlag flag) {
+  return flag == MouseFlag::left_up || flag == MouseFlag::right_up ||
+         flag == MouseFlag::middle_up || flag == MouseFlag::x1_up ||
+         flag == MouseFlag::x2_up;
+}
 
 enum KeyFlag { key_down = 0, key_up };
 enum ServiceCommandFlag { send_sas = 0, lock_workstation };
@@ -181,6 +234,7 @@ struct HostInfo {
   bool supports_deskhub_bandwidth;
   // Optional; legacy peers keep the original single-file transfer UI.
   bool supports_file_browser;
+  bool supports_port_map;
   bool supports_file_clipboard;
   int file_clipboard_version;
 };

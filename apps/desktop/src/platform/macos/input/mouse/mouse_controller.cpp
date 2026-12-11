@@ -80,11 +80,11 @@ int PlatformMouseController::Init(std::vector<DisplayInfo> display_info_list) {
 }
 
 int PlatformMouseController::Destroy() {
-  return ReleasePressedButtons() == 7 ? 0 : -1;
+  return ReleasePressedButtons() == kMouseButtonMask ? 0 : -1;
 }
 
 unsigned PlatformMouseController::ReleasePressedButtons(unsigned mask) {
-  mask &= 7;
+  mask &= kMouseButtonMask;
   const unsigned pressed = pressed_buttons_ & mask;
   if (!pressed) return mask;
   const auto cursor = CGEventCreate(nullptr);
@@ -92,14 +92,18 @@ unsigned PlatformMouseController::ReleasePressedButtons(unsigned mask) {
   const auto point = CGEventGetLocation(cursor);
   CFRelease(cursor);
   const CGEventType types[] = {kCGEventLeftMouseUp, kCGEventRightMouseUp,
+                               kCGEventOtherMouseUp, kCGEventOtherMouseUp,
                                kCGEventOtherMouseUp};
   const CGMouseButton buttons[] = {kCGMouseButtonLeft, kCGMouseButtonRight,
-                                   kCGMouseButtonCenter};
-  for (unsigned i = 0; i < 3; ++i) {
+                                   kCGMouseButtonCenter,
+                                   static_cast<CGMouseButton>(3),
+                                   static_cast<CGMouseButton>(4)};
+  for (unsigned i = 0; i < kMouseButtonCount; ++i) {
     const unsigned bit = 1u << i;
     if (!(pressed & bit)) continue;
     const auto event = CGEventCreateMouseEvent(nullptr, types[i], point, buttons[i]);
     if (!event) continue;
+    if (i >= 3) CGEventSetIntegerValueField(event, kCGMouseEventButtonNumber, i);
     CGEventSetIntegerValueField(event, kCGEventSourceUserData, kCrossDeskInjectedEvent);
     CGEventPost(kCGHIDEventTap, event);
     CFRelease(event);
@@ -229,6 +233,21 @@ int PlatformMouseController::SendMouseCommand(RemoteAction remote_action,
                                             kCGMouseButtonCenter);
       SetClickState(mouse_event, click_state);
       break;
+    case MouseFlag::x1_down:
+    case MouseFlag::x1_up:
+    case MouseFlag::x2_down:
+    case MouseFlag::x2_up: {
+      const bool back = remote_action.m.flag == MouseFlag::x1_down ||
+                        remote_action.m.flag == MouseFlag::x1_up;
+      const bool press = remote_action.m.flag == MouseFlag::x1_down ||
+                         remote_action.m.flag == MouseFlag::x2_down;
+      mouse_event = CGEventCreateMouseEvent(
+          NULL, press ? kCGEventOtherMouseDown : kCGEventOtherMouseUp, mouse_point,
+          static_cast<CGMouseButton>(back ? 3 : 4));
+      if (mouse_event)
+        CGEventSetIntegerValueField(mouse_event, kCGMouseEventButtonNumber, back ? 3 : 4);
+      break;
+    }
     case MouseFlag::wheel_vertical:
       mouse_event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine,
                                                   2, remote_action.m.s, 0);
@@ -267,10 +286,10 @@ int PlatformMouseController::SendMouseCommand(RemoteAction remote_action,
                                 kCrossDeskInjectedEvent);
     CGEventPost(kCGHIDEventTap, mouse_event);
     CFRelease(mouse_event);
-    const int flag = static_cast<int>(remote_action.m.flag);
-    if (flag >= 1 && flag <= 6) {
-      const unsigned bit = 1u << ((flag - 1) / 2);
-      if (flag & 1) pressed_buttons_ |= bit;
+    const int button_index = MouseButtonIndex(remote_action.m.flag);
+    if (button_index >= 0) {
+      const unsigned bit = 1u << button_index;
+      if (!IsMouseButtonUp(remote_action.m.flag)) pressed_buttons_ |= bit;
       else pressed_buttons_ &= ~bit;
       left_dragging_ = (pressed_buttons_ & 1) != 0;
       right_dragging_ = (pressed_buttons_ & 2) != 0;

@@ -16,6 +16,7 @@ WindowFullscreenShortcut::~WindowFullscreenShortcut() {
 }
 
 bool WindowFullscreenShortcut::Start(std::function<bool(HWND)> request) {
+  if (hook_) return true;
   if (active_) return false;
   hook_ = SetWindowsHookExW(WH_GETMESSAGE, Filter, nullptr, GetCurrentThreadId());
   if (!hook_) return false;

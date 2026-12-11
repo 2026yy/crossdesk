@@ -156,9 +156,15 @@ void PeerEventHandler::OnReceiveDataBuffer(
        source_id == kClipboardFilesStream ||
        source_id == web_clipboard::kStream))
     return;
+  if (source_id == kPortMapStream) {
+    if (viewer || runtime->IsAuthorizedController(remote_id))
+      runtime->port_maps_.OnFrame(remote_id, data, size);
+    return;
+  }
   // MiniRTC reports the browser's reliable control channel as data-stream.
   if ((source_id == runtime->control_data_label_ || source_id == kWebControlStream) &&
-      runtime->transfers_.HandleBrowser(data, size, handler, remote_id)) return;
+      (runtime->port_maps_.HandleControl(data, size, remote_id) ||
+       runtime->transfers_.HandleBrowser(data, size, handler, remote_id))) return;
   if (source_id == web_clipboard::kStream) {
     runtime->clipboard_.ReceiveWeb(
         data, size, remote_id, handler);
@@ -498,6 +504,7 @@ void PeerEventHandler::OnReceiveDataBuffer(
     if (source_id == runtime->control_data_label_ || source_id == kWebControlStream) {
       runtime->transfers_.SetBrowserSupport(handler, remote_id,
           remote_action.i.supports_file_browser);
+      runtime->port_maps_.SetSupport(remote_id, remote_action.i.supports_port_map);
       runtime->clipboard_.SetFileSupport(remote_id, handler,
           remote_action.i.supports_file_clipboard && remote_action.i.file_clipboard_version == 2);
     }

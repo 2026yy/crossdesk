@@ -19,6 +19,7 @@ void GuiRuntime::RegisterStreams(MiniRtcPeerPtr* peer, size_t displays) {
         file_feedback_label_, clipboard_label_})
     MiniRtcAddDataStream(peer, label.c_str(), true);
   MiniRtcAddDataStream(peer, kClipboardFilesStream, true);
+  MiniRtcAddDataStream(peer, kPortMapStream, true);
 }
 void GuiRuntime::InitializeLan() {
   if (unattended_host_ || stopping_ || lan_ ||
@@ -46,16 +47,19 @@ void GuiRuntime::InitializeLan() {
     const auto codec = config_center_->GetPreferredVideoCodec();
     params.enable_srtp = true;
     params.turn_mode = MiniRtcTurnMode::MiniRtcTurnDisabled;
-    params.direct_start_bitrate_bps = config_center_->GetDirectStartBitrateBps();
+    // LAN can afford a high start estimate; WAN defaults stay conservative.
+    params.direct_start_bitrate_bps =
+        (std::max)(config_center_->GetDirectStartBitrateBps(), 20'000'000);
     params.relay_start_bitrate_bps = config_center_->GetRelayStartBitrateBps();
-    params.disable_receiver_padding_probing =
-        config_center_->IsReceiverPaddingProbingDisabled();
+    // Probe early so congestion control ramps instead of staying bitrate-starved.
+    params.disable_receiver_padding_probing = false;
     params.desktop_encoding_mode = config_center_->GetDesktopEncodingMode();
     params.video_content_type = MiniRtcVideoContentType::ScreenContent;
     params.video_quality = MiniRtcVideoQuality::MiniRtcVideoQualityHigh;
     params.video_frame_rate = 60;
+    // Prefer smooth motion under the cursor over pinning resolution.
     params.video_degradation_preference =
-        MiniRtcVideoDegradationPreference::MaintainResolution;
+        MiniRtcVideoDegradationPreference::MaintainFrameRate;
     params.on_receive_audio_buffer = PeerEventHandler::OnReceiveAudioBuffer;
     params.on_receive_data_buffer = PeerEventHandler::OnReceiveDataBuffer;
     params.on_connection_status = PeerEventHandler::OnConnectionStatus;
@@ -188,6 +192,9 @@ void GuiRuntime::ConnectLan(const std::string& address, unsigned port,
     props->history_generation_ = thumbnail_->RecordGeneration(props->lan_record_id_);
     props->lan_session_ = session;
     props->remote_id_ = session->key;
+    // Match LAN peer bootstrap so the first video_settings apply stays frame-rate first.
+    props->video_settings_ = {2, 60, 0};
+    props->applied_video_settings_ = {2, 60, 0, 0, false};
     props->connection_status_ = MiniRtcConnectionStatus::MiniRtcConnectionConnecting;
     props->connection_auth_.Complete();
     {
@@ -247,6 +254,7 @@ std::vector<std::string> GuiRuntime::ConnectedControllers() {
 void GuiRuntime::BeginShutdown() {
   if (stopping_) return;
   stopping_ = true;
+  port_maps_.CloseAll();
   StopMicrophone();
   shutdown_report_at_ =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);

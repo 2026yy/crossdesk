@@ -34,6 +34,8 @@ namespace crossdesk {
 struct ConfigCenter::IniStorage : CSimpleIniA {
   std::vector<StartingBitrateCorrection> invalid_start_bitrates;
   nlohmann::json stream_window_sizes = nlohmann::json::object();
+  nlohmann::json file_browser_remote_paths = nlohmann::json::object();
+  nlohmann::json port_map_rules = nlohmann::json::object();
 };
 
 namespace {
@@ -304,6 +306,16 @@ int ConfigCenter::Load(LoadMode mode) {
   } else {
     file_transfer_save_path_ = "";
   }
+  file_browser_local_path_ =
+      ini_->GetValue(section_, "file_browser_local_path", "");
+  auto remote_paths = nlohmann::json::parse(
+      ini_->GetValue(section_, "file_browser_remote_paths", "{}"), nullptr, false);
+  ini_->file_browser_remote_paths =
+      remote_paths.is_object() ? std::move(remote_paths) : nlohmann::json::object();
+  auto port_rules = nlohmann::json::parse(
+      ini_->GetValue(section_, "port_map_rules", "{}"), nullptr, false);
+  ini_->port_map_rules =
+      port_rules.is_object() ? std::move(port_rules) : nlohmann::json::object();
 
   if (mode == LoadMode::RepairFile && persist_config_migration && CommitIni() < 0) {
     return -1;
@@ -422,6 +434,12 @@ int ConfigCenter::Save() {
 
   ini_->SetValue(section_, "file_transfer_save_path",
                 file_transfer_save_path_.c_str());
+  ini_->SetValue(section_, "file_browser_local_path",
+                file_browser_local_path_.c_str());
+  ini_->SetValue(section_, "file_browser_remote_paths",
+                ini_->file_browser_remote_paths.dump().c_str());
+  ini_->SetValue(section_, "port_map_rules",
+                ini_->port_map_rules.dump().c_str());
 
   SI_Error rc = CommitIni();
   if (rc < 0) {
@@ -1017,5 +1035,71 @@ int ConfigCenter::SetFileTransferSavePath(const std::string& path) {
 std::string ConfigCenter::GetFileTransferSavePath() const {
   std::lock_guard<std::mutex> lock(file_path_mutex_);
   return file_transfer_save_path_;
+}
+
+namespace {
+bool ValidBrowserPath(const std::string& path) {
+  return path.size() < 1024 && path != "@roots" &&
+         std::none_of(path.begin(), path.end(),
+                      [](unsigned char c) { return c < 32 || c == 127; });
+}
+}  // namespace
+
+int ConfigCenter::SetFileBrowserLocalPath(const std::string& path) {
+  if (!ValidBrowserPath(path)) return -1;
+  std::lock_guard<std::mutex> lock(file_path_mutex_);
+  if (path == file_browser_local_path_) return 0;
+  if (StoreValues({{"file_browser_local_path", path}}) != 0) return -1;
+  file_browser_local_path_ = path;
+  return 0;
+}
+
+std::string ConfigCenter::GetFileBrowserLocalPath() const {
+  std::lock_guard<std::mutex> lock(file_path_mutex_);
+  return file_browser_local_path_;
+}
+
+int ConfigCenter::SetFileBrowserRemotePath(const std::string& remote_id,
+                                          const std::string& path) {
+  if (remote_id.empty() || !ValidBrowserPath(path)) return -1;
+  std::lock_guard<std::mutex> lock(file_path_mutex_);
+  auto paths = ini_->file_browser_remote_paths;
+  if (paths.value(remote_id, "") == path) return 0;
+  paths[remote_id] = path;
+  if (StoreValues({{"file_browser_remote_paths", paths.dump()}}) != 0) return -1;
+  ini_->file_browser_remote_paths = std::move(paths);
+  return 0;
+}
+
+std::string ConfigCenter::GetFileBrowserRemotePath(
+    const std::string& remote_id) const {
+  if (remote_id.empty()) return {};
+  std::lock_guard<std::mutex> lock(file_path_mutex_);
+  const auto& paths = ini_->file_browser_remote_paths;
+  const auto it = paths.find(remote_id);
+  return it == paths.end() || !it->is_string() ? std::string{} : it->get<std::string>();
+}
+
+int ConfigCenter::SetPortMapRules(const std::string& remote_id,
+                                 const std::string& rules_json) {
+  if (remote_id.empty() || rules_json.size() > 65536) return -1;
+  auto parsed = nlohmann::json::parse(rules_json, nullptr, false);
+  if (!parsed.is_array()) return -1;
+  std::lock_guard<std::mutex> lock(file_path_mutex_);
+  auto rules = ini_->port_map_rules;
+  if (rules.value(remote_id, nlohmann::json::array()) == parsed) return 0;
+  if (parsed.empty()) rules.erase(remote_id);
+  else rules[remote_id] = std::move(parsed);
+  if (StoreValues({{"port_map_rules", rules.dump()}}) != 0) return -1;
+  ini_->port_map_rules = std::move(rules);
+  return 0;
+}
+
+std::string ConfigCenter::GetPortMapRules(const std::string& remote_id) const {
+  if (remote_id.empty()) return "[]";
+  std::lock_guard<std::mutex> lock(file_path_mutex_);
+  const auto& rules = ini_->port_map_rules;
+  const auto it = rules.find(remote_id);
+  return it == rules.end() || !it->is_array() ? "[]" : it->dump();
 }
 }  // namespace crossdesk

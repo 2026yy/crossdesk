@@ -57,7 +57,7 @@ export global StreamStrings {
     in-out property <string> release-mouse: "Release Mouse";
     in-out property <string> audio: "Play audio";
     in-out property <string> mute: "Mute";
-    in-out property <string> select-file: "Select File to Send";
+    in-out property <string> select-file: "File transfer";
     in-out property <string> show-stats: "Show network status";
     in-out property <string> hide-stats: "Hide network status";
     in-out property <string> fullscreen: "Fullscreen";
@@ -706,7 +706,7 @@ export component StreamWindow inherits Window {
             && !root.control-menu-open && !root.fullscreen-transitioning {
             if logo-button.has-hover { return logo-button.tooltip-info; }
             if root.control-expanded && root.control-content-visible {
-                if display-button.has-hover { return display-button.tooltip-info; }
+                if root.control-display-width > 0 && display-button.has-hover { return display-button.tooltip-info; }
                 if root.secure-attention-supported && shortcut-button.has-hover { return shortcut-button.tooltip-info; }
                 if mouse-button.has-hover { return mouse-button.tooltip-info; }
                 if root.privacy-visible && privacy-button.has-hover { return privacy-button.tooltip-info; }
@@ -727,8 +727,11 @@ export component StreamWindow inherits Window {
     private property <bool> remote-left-down: false;
     private property <bool> remote-right-down: false;
     private property <bool> remote-middle-down: false;
+    private property <bool> remote-back-down: false;
+    private property <bool> remote-forward-down: false;
     private property <bool> remote-pointer-active:
-        root.remote-left-down || root.remote-right-down || root.remote-middle-down;
+        root.remote-left-down || root.remote-right-down || root.remote-middle-down
+            || root.remote-back-down || root.remote-forward-down;
     private property <bool> control-drag-pending: false;
     private property <length> control-drag-start-x: 0px;
     private property <length> control-drag-start-y: 0px;
@@ -740,8 +743,25 @@ export component StreamWindow inherits Window {
     private property <length> control-pos-y: 0px;
     private property <length> control-press-x: 0px;
     private property <length> control-press-y: 0px;
+    private property <bool> titlebar-display-tabs:
+        root.custom-titlebar && !root.fullscreen-enabled && root.displays.length > 1;
     private property <length> titlebar-height:
-        root.custom-titlebar && !root.fullscreen-enabled ? 32px : 0px;
+        root.custom-titlebar && !root.fullscreen-enabled
+            ? (root.titlebar-display-tabs ? 36px : 32px) : 0px;
+    private property <length> titlebar-tab-width: 148px;
+    private property <length> titlebar-tabs-width: root.titlebar-display-tabs
+        ? 12px + root.displays.length * root.titlebar-tab-width : 0px;
+    private property <length> titlebar-file-width: 36px;
+    private property <length> control-display-width:
+        (!root.titlebar-display-tabs && root.displays.length > 1) ? root.control-button-step : 0px;
+    changed titlebar-display-tabs => {
+        if root.titlebar-display-tabs {
+            display-menu-open-timer.running = false;
+            root.display-menu-animation-enabled = false;
+            root.display-menu-progress = 0.0;
+            root.display-menu-open = false;
+        }
+    }
     private property <length> window-corner-radius: 12px;
     callback begin-control-drag(length, length);
     callback move-control-drag(length, length);
@@ -774,6 +794,8 @@ export component StreamWindow inherits Window {
         root.remote-left-down = false;
         root.remote-right-down = false;
         root.remote-middle-down = false;
+        root.remote-back-down = false;
+        root.remote-forward-down = false;
         root.clear-control-handoff();
     }
 
@@ -795,13 +817,17 @@ export component StreamWindow inherits Window {
     pure function remote-button-down(button: PointerEventButton) -> bool {
         return button == PointerEventButton.left ? root.remote-left-down
             : button == PointerEventButton.right ? root.remote-right-down
-            : button == PointerEventButton.middle ? root.remote-middle-down : false;
+            : button == PointerEventButton.middle ? root.remote-middle-down
+            : button == PointerEventButton.back ? root.remote-back-down
+            : button == PointerEventButton.forward ? root.remote-forward-down : false;
     }
 
     public function set-remote-button(button: PointerEventButton, down: bool) {
         if button == PointerEventButton.left { root.remote-left-down = down; }
         if button == PointerEventButton.right { root.remote-right-down = down; }
         if button == PointerEventButton.middle { root.remote-middle-down = down; }
+        if button == PointerEventButton.back { root.remote-back-down = down; }
+        if button == PointerEventButton.forward { root.remote-forward-down = down; }
     }
 
     function clear-control-handoff() {
@@ -1039,12 +1065,65 @@ export component StreamWindow inherits Window {
             y: 0px;
             width: parent.width;
             height: root.titlebar-height;
-            background: #f6f5f4;
+            // UU-like caption: gray bar, white selected display tab.
+            background: #e4e6ea;
             z: 100;
 
-            Text {
+            if root.titlebar-display-tabs: HorizontalLayout {
+                x: 10px;
+                y: 0px;
+                width: root.titlebar-tabs-width - 10px;
+                height: parent.height;
+                spacing: 2px;
+                for display[index] in root.displays: TouchArea {
+                    width: root.titlebar-tab-width - 2px;
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        if root.selected-display != index {
+                            root.selected-display = index;
+                            root.switch-display(index);
+                        }
+                    }
+                    Rectangle {
+                        y: root.selected-display == index ? 4px : 6px;
+                        height: parent.height - self.y;
+                        border-top-left-radius: 8px;
+                        border-top-right-radius: 8px;
+                        border-bottom-left-radius: root.selected-display == index ? 0px : 6px;
+                        border-bottom-right-radius: root.selected-display == index ? 0px : 6px;
+                        background: root.selected-display == index ? white
+                            : parent.has-hover ? #d0d3d8 : #c8ccd2;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 10px; spacing: 6px;
+                            Text {
+                                width: 14px; height: parent.height;
+                                text: FontAwesomeIcons.display;
+                                font-family: "Font Awesome 6 Free";
+                                font-weight: 900;
+                                font-size: 11px;
+                                color: root.selected-display == index ? #3d3d3d : #5e5c64;
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                horizontal-stretch: 1; height: parent.height;
+                                text: display;
+                                color: root.window-active
+                                    ? (root.selected-display == index ? #1c1c1c : #3d3d3d)
+                                    : #747474;
+                                font-size: 12px;
+                                font-weight: root.selected-display == index ? 600 : 400;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !root.titlebar-display-tabs: Text {
                 x: 120px;
-                width: parent.width - 240px;
+                width: parent.width - 240px - root.titlebar-file-width;
                 height: parent.height;
                 text: root.session-title;
                 color: root.window-active ? #3d3d3d : #747474;
@@ -1055,7 +1134,8 @@ export component StreamWindow inherits Window {
                 overflow: elide;
             }
             stream-title-drag-area := TouchArea {
-                width: parent.width - 120px;
+                x: root.titlebar-tabs-width;
+                width: parent.width - 120px - root.titlebar-tabs-width - root.titlebar-file-width;
                 property <int> phase: self.pressed ? 1 : 0;
                 changed phase => {
                     root.stream-title-drag(phase, self.mouse-x, self.mouse-y);
@@ -1069,9 +1149,39 @@ export component StreamWindow inherits Window {
                     root.toggle-maximize-stream-window();
                 }
             }
+            titlebar-file-button := Rectangle {
+                x: parent.width - 150px;
+                y: (parent.height - 24px) / 2;
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                background: titlebar-file-touch.pressed ? #c0bfbc
+                          : titlebar-file-touch.has-hover ? #deddda
+                          : root.window-active ? #d8dadd
+                                               : transparent;
+                accessible-role: button;
+                accessible-label: StreamStrings.select-file;
+                accessible-action-default => { titlebar-file-touch.clicked(); }
+                Text {
+                    width: parent.width; height: parent.height;
+                    text: FontAwesomeIcons.folder-open;
+                    font-family: "Font Awesome 6 Free";
+                    font-weight: 900;
+                    font-size: 11px;
+                    color: root.window-active
+                        || titlebar-file-touch.has-hover
+                        || titlebar-file-touch.pressed ? #454545 : #898989;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                titlebar-file-touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.close-control-menus(); root.select-file(); }
+                }
+            }
             stream-minimize-button := Rectangle {
                 x: parent.width - 114px;
-                y: 4px;
+                y: (parent.height - 24px) / 2;
                 width: 24px;
                 height: 24px;
                 border-radius: 12px;
@@ -1097,7 +1207,7 @@ export component StreamWindow inherits Window {
             }
             stream-maximize-button := Rectangle {
                 x: parent.width - 74px;
-                y: 4px;
+                y: (parent.height - 24px) / 2;
                 width: 24px;
                 height: 24px;
                 border-radius: 12px;
@@ -1147,7 +1257,7 @@ export component StreamWindow inherits Window {
             }
             stream-close-button := Rectangle {
                 x: parent.width - 34px;
-                y: 4px;
+                y: (parent.height - 24px) / 2;
                 width: 24px;
                 height: 24px;
                 border-radius: 12px;
@@ -1173,7 +1283,7 @@ export component StreamWindow inherits Window {
                     clicked => { root.close-stream-window(); }
                 }
             }
-            SurfaceSeparator {
+            if !root.titlebar-display-tabs: SurfaceSeparator {
                 y: parent.height - 1px;
                 height: 1px;
                 outline-color: UiSurface.separator;
@@ -1315,8 +1425,9 @@ export component StreamWindow inherits Window {
                     : root.control-docked-left ? -root.control-edge-offset : parent.width - self.width + root.control-edge-offset;
                 y: min(max(0px, root.control-pos-y), parent.height - self.height);
                 width: root.control-visual-expanded
-                    ? min(80px + 7 * root.control-button-step + root.control-shortcut-width
-                        + root.control-privacy-width + root.control-microphone-width + root.control-minimize-width
+                    ? min(80px + 6 * root.control-button-step + root.control-display-width
+                        + root.control-shortcut-width + root.control-privacy-width
+                        + root.control-microphone-width + root.control-minimize-width
                         + root.control-disconnect-gap, parent.width)
                     : root.control-toolbar-height;
                 height: root.control-toolbar-height;
@@ -1341,8 +1452,8 @@ export component StreamWindow inherits Window {
 
                 display-button := ControlBarButton {
                     reveal-progress: root.control-content-progress;
-                    visible: root.control-content-visible;
-                    action-enabled: root.control-expanded;
+                    visible: root.control-content-visible && root.control-display-width > 0;
+                    action-enabled: root.control-expanded && root.control-display-width > 0;
                     x: root.control-buttons-x;
                     y: (parent.height - self.height) / 2;
                     icon: FontAwesomeIcons.display;
@@ -1365,7 +1476,7 @@ export component StreamWindow inherits Window {
                     reveal-progress: root.control-content-progress;
                     visible: root.control-content-visible && root.secure-attention-supported;
                     action-enabled: root.control-expanded && root.secure-attention-supported;
-                    x: root.control-buttons-x + root.control-button-step;
+                    x: root.control-buttons-x + root.control-display-width;
                     y: (parent.height - self.height) / 2;
                     icon: FontAwesomeIcons.keyboard; tooltip: StreamStrings.send-shortcut;
                     clicked => {
@@ -1382,7 +1493,7 @@ export component StreamWindow inherits Window {
                     reveal-progress: root.control-content-progress;
                     visible: root.control-content-visible;
                     action-enabled: root.control-expanded;
-                    x: root.control-buttons-x + root.control-button-step + root.control-shortcut-width;
+                    x: root.control-buttons-x + root.control-display-width + root.control-shortcut-width;
                     y: (parent.height - self.height) / 2;
                     icon: FontAwesomeIcons.computer-mouse; slashed: !root.mouse-control-enabled;
                     tooltip: root.mouse-control-enabled ? StreamStrings.release-mouse : StreamStrings.control-mouse;
@@ -1392,7 +1503,8 @@ export component StreamWindow inherits Window {
                     reveal-progress: root.control-content-progress;
                     visible: root.control-content-visible;
                     action-enabled: root.control-expanded;
-                    x: root.control-buttons-x + 2 * root.control-button-step + root.control-shortcut-width + root.control-privacy-width;
+                    x: root.control-buttons-x + root.control-display-width + root.control-button-step
+                        + root.control-shortcut-width + root.control-privacy-width;
                     y: (parent.height - self.height) / 2;
                     icon: FontAwesomeIcons.volume-high; slashed: !root.audio-enabled;
                     tooltip: root.audio-enabled ? StreamStrings.mute : StreamStrings.audio;
@@ -1521,7 +1633,8 @@ export component StreamWindow inherits Window {
                 privacy-button := ControlBarButton {
                     reveal-progress: root.control-content-progress;
                     visible: root.control-content-visible && root.privacy-visible;
-                    x: root.control-buttons-x + 2 * root.control-button-step + root.control-shortcut-width;
+                    x: root.control-buttons-x + root.control-display-width
+                        + root.control-shortcut-width + root.control-button-step;
                     y: (parent.height - self.height) / 2;
                     icon: FontAwesomeIcons.user-secret;
                     slashed: root.privacy-off && !root.privacy-unsupported;

@@ -16,3 +16,6 @@ xcuserdata/
 
 # CLI npm dependencies
 node_modules/
+
+# Local temp scripts / scratch
+temp/

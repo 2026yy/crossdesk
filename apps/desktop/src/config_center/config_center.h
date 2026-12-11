@@ -97,6 +97,9 @@ class ConfigCenter {
   int SetPortableServicePromptSuppressed(bool suppressed);
   int SetLastPresentedRelease(const std::string& version);
   int SetFileTransferSavePath(const std::string& path);
+  int SetFileBrowserLocalPath(const std::string& path);
+  int SetFileBrowserRemotePath(const std::string& remote_id, const std::string& path);
+  int SetPortMapRules(const std::string& remote_id, const std::string& rules_json);
 
   // read config
 
@@ -144,6 +147,9 @@ class ConfigCenter {
   bool IsPortableServicePromptSuppressed() const;
   std::string GetLastPresentedRelease() const;
   std::string GetFileTransferSavePath() const;
+  std::string GetFileBrowserLocalPath() const;
+  std::string GetFileBrowserRemotePath(const std::string& remote_id) const;
+  std::string GetPortMapRules(const std::string& remote_id) const;
 
   int Load(LoadMode mode = LoadMode::RepairFile);
   int Save();
@@ -203,6 +209,7 @@ class ConfigCenter {
   bool portable_service_prompt_suppressed_ = false;
   std::string last_presented_release_;
   std::string file_transfer_save_path_ = "";
+  std::string file_browser_local_path_;
 };
 }  // namespace crossdesk
 #endif

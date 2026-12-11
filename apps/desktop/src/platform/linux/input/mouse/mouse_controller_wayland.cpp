@@ -83,6 +83,8 @@ constexpr uint32_t kPointerAxisHorizontal = 1u;
 constexpr int kBtnLeft = 0x110;
 constexpr int kBtnRight = 0x111;
 constexpr int kBtnMiddle = 0x112;
+constexpr int kBtnBack = 0x113;     // BTN_SIDE
+constexpr int kBtnForward = 0x114;  // BTN_EXTRA
 
 std::string MakeToken(const char* prefix) {
   const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -1074,6 +1076,26 @@ int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int dis
       break;
     case MouseFlag::middle_up:
       if (!NotifyWaylandPointerButton(kBtnMiddle, kPointerReleased)) {
+        return -3;
+      }
+      break;
+    case MouseFlag::x1_down:
+      if (!NotifyWaylandPointerButton(kBtnBack, kPointerPressed)) {
+        return -3;
+      }
+      break;
+    case MouseFlag::x1_up:
+      if (!NotifyWaylandPointerButton(kBtnBack, kPointerReleased)) {
+        return -3;
+      }
+      break;
+    case MouseFlag::x2_down:
+      if (!NotifyWaylandPointerButton(kBtnForward, kPointerPressed)) {
+        return -3;
+      }
+      break;
+    case MouseFlag::x2_up:
+      if (!NotifyWaylandPointerButton(kBtnForward, kPointerReleased)) {
         return -3;
       }
       break;

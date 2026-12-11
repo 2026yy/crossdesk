@@ -21,6 +21,7 @@ inline constexpr char kControlStream[] = "control_data";
 inline constexpr char kWebControlStream[] = "data-stream";
 inline constexpr char kFileStream[] = "file";
 inline constexpr char kFileFeedbackStream[] = "file_feedback";
+inline constexpr char kPortMapStream[] = "port_map";
 inline constexpr char kClipboardStream[] = "clipboard";
 inline constexpr char kClipboardFilesStream[] = "clipboard_files";
 

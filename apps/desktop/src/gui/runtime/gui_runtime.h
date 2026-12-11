@@ -21,6 +21,7 @@
 #include "features/devices/microphone_capture.h"
 #include "features/devices/virtual_microphone.h"
 #include "features/file_transfer/file_transfer_manager.h"
+#include "features/port_map/port_map_manager.h"
 #include "features/input/keyboard_controller.h"
 #include "features/input/remote_input_dispatcher.h"
 #include "features/settings/settings_manager.h"
@@ -354,6 +355,7 @@ class GuiRuntime : protected gui_detail::GuiState {
   ClipboardController clipboard_;
   SessionDeviceManager devices_;
   FileTransferManager transfers_;
+  PortMapManager port_maps_;
   SettingsManager settings_;
   RemoteResolutionStore remote_resolutions_;
   KeyboardController keyboard_;
@@ -375,6 +377,7 @@ class GuiRuntime : protected gui_detail::GuiState {
   friend class ClipboardController;
   friend class SessionDeviceManager;
   friend class FileTransferManager;
+  friend class PortMapManager;
   friend class SettingsManager;
   friend class KeyboardController;
   friend class PeerEventHandler;

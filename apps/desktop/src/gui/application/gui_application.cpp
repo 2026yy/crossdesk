@@ -46,6 +46,7 @@
 #include "features/file_transfer/transfer_notification_layout.h"
 #include "features/file_transfer/transfer_notification_state.h"
 #include "features/file_transfer/file_browser_window.h"
+#include "features/port_map/port_map_window.h"
 #include "features/gallery/gallery_fullscreen_transition.h"
 #include "features/gallery/gallery_window_state.h"
 #include "features/gallery/gallery_workspace.h"
@@ -1220,6 +1221,9 @@ struct GuiApplication::SlintUi {
   uint64_t clipboard_notification_id = 0;
   SDL_DisplayID clipboard_notification_display = 0;
   std::map<std::string, std::unique_ptr<FileBrowserWindow>> file_browsers;
+  std::set<std::string> pending_file_managers;
+  std::map<std::string, std::unique_ptr<PortMapWindow>> port_maps;
+  std::set<std::string> pending_port_maps;
   SDL_DisplayID transfer_display = 0;
   std::shared_ptr<slint::VectorModel<ui::ControllerEntry>> controller_model =
       std::make_shared<slint::VectorModel<ui::ControllerEntry>>();
@@ -2255,6 +2259,10 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   });
   main->on_recent_connect(
       [this](slint::SharedString id) { ConnectFromUi(std::string(id)); });
+  main->on_recent_file_transfer(
+      [this](slint::SharedString id) { OpenFileTransferFromUi(std::string(id)); });
+  main->on_recent_port_map(
+      [this](slint::SharedString id) { OpenPortMapFromUi(std::string(id)); });
   main->on_recent_disconnect([this](slint::SharedString id) {
     const std::string remote_id(id);
     if (auto props = FindRemoteSession(remote_id);
@@ -2899,7 +2907,7 @@ void GuiApplication::UpdateTickInterval() {
     return window->window().is_visible() && !window->window().is_minimized();
   };
   const bool active = exit_ || visible(ui_->main) || visible(ui_->wall) ||
-      !ui_->streams.empty() || !ui_->file_browsers.empty() ||
+      !ui_->streams.empty() || !ui_->file_browsers.empty() || !ui_->port_maps.empty() ||
       !ui_->batch_operations.empty() || show_connection_status_window_ ||
       !session_cleanup_tasks_.empty() || !controller_cleanup_tasks_.empty() ||
       connection_peer_cleanup_.valid() || HasActiveSession();
@@ -3224,11 +3232,22 @@ void GuiApplication::Tick() {
   UpdateVideoFrameScheduler();
   SyncIncomingControllers();
   SyncTrustedDevices();
+  FlushPendingFileManagers();
+  FlushPendingPortMaps();
   for (auto it = ui_->file_browsers.begin(); it != ui_->file_browsers.end();) {
     if (!it->second->Tick()) it = ui_->file_browsers.erase(it);
     else {
       if (it->second->Visible())
         it->second->SetPeerName(SessionDisplayName(it->first));
+      ++it;
+    }
+  }
+  for (auto it = ui_->port_maps.begin(); it != ui_->port_maps.end();) {
+    auto props = FindRemoteSession(it->first);
+    const bool connected = props && !props->closing_ && props->connection_established_;
+    if (!it->second->Tick(connected)) it = ui_->port_maps.erase(it);
+    else {
+      it->second->SetPeerName(SessionDisplayName(it->first));
       ++it;
     }
   }
@@ -3754,6 +3773,8 @@ void GuiApplication::UpdateLocalization() {
     ui_localization::ApplyStreamWindowStrings(view.window, language);
   for (auto& [_, browser] : ui_->file_browsers)
     browser->UpdateActionLabels(language);
+  for (auto& [_, panel] : ui_->port_maps)
+    panel->UpdateLabels(language);
   ui_->localized_language = language;
 }
 
@@ -4406,6 +4427,8 @@ void GuiApplication::InitializeStreamWindow(StreamView& view) {
   stream->set_custom_titlebar(use_xwayland_gui_);
 #endif
 #if defined(_WIN32)
+  // Frameless caption so display tabs sit in the titlebar like UU Remote.
+  stream->set_custom_titlebar(true);
   stream->set_fullscreen_shortcut_label("Ctrl+Alt+F");
 #elif defined(__APPLE__)
   stream->set_fullscreen_shortcut_label("Globe+F");
@@ -5075,20 +5098,8 @@ std::string GuiApplication::SessionDisplayName(const std::string& remote) {
 
 void GuiApplication::OpenFileManager(const std::string& remote) {
   if (!transfers_.OpenBrowser(remote)) return;
-  if (!transfers_.BrowserSupported(remote)) {
-    // Host information from older clients omits the capability. Use their
-    // existing file protocol and picker directly, without a directory RPC.
-    const auto generation = transfers_.browser().Generation(remote);
-    OpenFileDialog(std::string(localization::select_file[localization_language_index_]),
-        [this, remote, generation](std::string path) {
-          if (path.empty() || !transfers_.BrowserConnected(remote) ||
-              transfers_.browser().Generation(remote) != generation) return;
-          const auto props = FindRemoteSession(remote);
-          transfers_.ProcessSelectedFile(path, props,
-              props ? props->file_label_ : file_label_, remote);
-        });
-    return;
-  }
+  // Always open the dual-pane manager (local | remote). The legacy single-file
+  // picker cannot choose directories on both ends.
   auto& browser = ui_->file_browsers[remote];
   if (browser && !browser->Tick()) browser.reset();
   if (!browser) {
@@ -5099,6 +5110,162 @@ void GuiApplication::OpenFileManager(const std::string& remote) {
   browser->SetPeerName(SessionDisplayName(remote));
   browser->Show();
   SyncFileTransferNotifications();
+}
+
+void GuiApplication::OpenFileTransferFromUi(const std::string& remote_id) {
+  if (!ui_ || remote_id.empty()) return;
+  if (auto existing = FindRemoteSession(remote_id);
+      existing && !existing->closing_ && existing->connection_established_) {
+    // Keep any live stream closed; this is file-only from the outer UI.
+    existing->wall_managed_ = true;
+    MuteRemoteAudio(existing);
+    OpenFileManager(remote_id);
+    return;
+  }
+  ui_->pending_file_managers.insert(remote_id);
+  if (remote_id.rfind("lan-", 0) == 0) {
+    if (!LanAvailable()) {
+      ui_->pending_file_managers.erase(remote_id);
+      return;
+    }
+    for (const auto& [_, recent] : recent_connections_) {
+      if (recent.remote_id != remote_id || recent.lan.address.empty()) continue;
+      ConnectLan(recent.lan.address, recent.lan.port, recent.password,
+                 recent.remember_password, true);
+      return;
+    }
+    ui_->pending_file_managers.erase(remote_id);
+    return;
+  }
+  if (!IdConnectionsAllowed()) {
+    ui_->pending_file_managers.erase(remote_id);
+    ui_->main->set_connection_input_error(
+        UiText(localization::ip_only_id_disabled[localization_language_index_]));
+    return;
+  }
+  std::string password;
+  bool remember = false;
+  for (const auto& [_, recent] : recent_connections_) {
+    if (recent.remote_id == remote_id && recent.lan.address.empty()) {
+      password = recent.password;
+      remember = recent.remember_password;
+      break;
+    }
+  }
+  ConnectTo(remote_id, password.c_str(), remember, true, true);
+}
+
+void GuiApplication::FlushPendingFileManagers() {
+  if (!ui_ || ui_->pending_file_managers.empty()) return;
+  std::vector<std::string> ready;
+  for (const auto& id : ui_->pending_file_managers) {
+    auto props = FindRemoteSession(id);
+    if (!props || props->closing_) {
+      const auto status = props ? props->connection_status_.load()
+                                : MiniRtcConnectionStatus::MiniRtcConnectionClosed;
+      if (!props || status == MiniRtcConnectionStatus::MiniRtcConnectionFailed ||
+          status == MiniRtcConnectionStatus::MiniRtcConnectionClosed ||
+          status == MiniRtcConnectionStatus::MiniRtcConnectionDisconnected)
+        ready.push_back(id);  // drop failed attempts
+      continue;
+    }
+    const auto auth = props->connection_auth_.Get();
+    if (auth.password_required && !auth.validating) {
+      connection_dialog_target_ = id;
+      show_connection_status_window_ = true;
+      continue;
+    }
+    if (!props->connection_established_) continue;
+    props->wall_managed_ = true;
+    MuteRemoteAudio(props);
+    OpenFileManager(id);
+    ready.push_back(id);
+  }
+  for (const auto& id : ready) ui_->pending_file_managers.erase(id);
+}
+
+void GuiApplication::OpenPortMap(const std::string& remote) {
+  auto& panel = ui_->port_maps[remote];
+  if (!panel)
+    panel = std::make_unique<PortMapWindow>(port_maps_, remote, localization_language_index_);
+  panel->SetPeerName(SessionDisplayName(remote));
+  panel->Show();
+}
+
+void GuiApplication::OpenPortMapFromUi(const std::string& remote_id) {
+  if (!ui_ || remote_id.empty()) return;
+  if (auto existing = FindRemoteSession(remote_id);
+      existing && !existing->closing_ && existing->connection_established_) {
+    // Reuse the live session. Don't hide a stream that is already open.
+    if (!existing->stream_window_open_) {
+      existing->wall_managed_ = true;
+      MuteRemoteAudio(existing);
+    }
+    OpenPortMap(remote_id);
+    return;
+  }
+  ui_->pending_port_maps.insert(remote_id);
+  if (remote_id.rfind("lan-", 0) == 0) {
+    if (!LanAvailable()) {
+      ui_->pending_port_maps.erase(remote_id);
+      return;
+    }
+    for (const auto& [_, recent] : recent_connections_) {
+      if (recent.remote_id != remote_id || recent.lan.address.empty()) continue;
+      ConnectLan(recent.lan.address, recent.lan.port, recent.password,
+                 recent.remember_password, true);
+      return;
+    }
+    ui_->pending_port_maps.erase(remote_id);
+    return;
+  }
+  if (!IdConnectionsAllowed()) {
+    ui_->pending_port_maps.erase(remote_id);
+    ui_->main->set_connection_input_error(
+        UiText(localization::ip_only_id_disabled[localization_language_index_]));
+    return;
+  }
+  std::string password;
+  bool remember = false;
+  for (const auto& [_, recent] : recent_connections_) {
+    if (recent.remote_id == remote_id && recent.lan.address.empty()) {
+      password = recent.password;
+      remember = recent.remember_password;
+      break;
+    }
+  }
+  ConnectTo(remote_id, password.c_str(), remember, true, true);
+}
+
+void GuiApplication::FlushPendingPortMaps() {
+  if (!ui_ || ui_->pending_port_maps.empty()) return;
+  std::vector<std::string> ready;
+  for (const auto& id : ui_->pending_port_maps) {
+    auto props = FindRemoteSession(id);
+    if (!props || props->closing_) {
+      const auto status = props ? props->connection_status_.load()
+                                : MiniRtcConnectionStatus::MiniRtcConnectionClosed;
+      if (!props || status == MiniRtcConnectionStatus::MiniRtcConnectionFailed ||
+          status == MiniRtcConnectionStatus::MiniRtcConnectionClosed ||
+          status == MiniRtcConnectionStatus::MiniRtcConnectionDisconnected)
+        ready.push_back(id);
+      continue;
+    }
+    const auto auth = props->connection_auth_.Get();
+    if (auth.password_required && !auth.validating) {
+      connection_dialog_target_ = id;
+      show_connection_status_window_ = true;
+      continue;
+    }
+    if (!props->connection_established_) continue;
+    if (!props->stream_window_open_) {
+      props->wall_managed_ = true;
+      MuteRemoteAudio(props);
+    }
+    OpenPortMap(id);
+    ready.push_back(id);
+  }
+  for (const auto& id : ready) ui_->pending_port_maps.erase(id);
 }
 
 void GuiApplication::SyncClipboardFileNotification() {
@@ -6180,25 +6347,21 @@ void GuiApplication::SendPointerInput(int button, int kind, float x, float y, bo
   action.m.x = point->x;
   action.m.y = point->y;
   // Slint enum order: Cancel=0, Down=1, Up=2, Move=3 and
-  // Other=0, Left=1, Right=2, Middle=3.
+  // Other=0, Left=1, Right=2, Middle=3, Back=4, Forward=5.
   if (kind == 3) {
     action.m.flag = MouseFlag::move;
-  } else if (kind == 1) {
+  } else if (kind == 1 || kind == 2) {
+    const bool down = kind == 1;
     if (button == 1)
-      action.m.flag = MouseFlag::left_down;
+      action.m.flag = down ? MouseFlag::left_down : MouseFlag::left_up;
     else if (button == 2)
-      action.m.flag = MouseFlag::right_down;
+      action.m.flag = down ? MouseFlag::right_down : MouseFlag::right_up;
     else if (button == 3)
-      action.m.flag = MouseFlag::middle_down;
-    else
-      return;
-  } else if (kind == 2) {
-    if (button == 1)
-      action.m.flag = MouseFlag::left_up;
-    else if (button == 2)
-      action.m.flag = MouseFlag::right_up;
-    else if (button == 3)
-      action.m.flag = MouseFlag::middle_up;
+      action.m.flag = down ? MouseFlag::middle_down : MouseFlag::middle_up;
+    else if (button == 4)
+      action.m.flag = down ? MouseFlag::x1_down : MouseFlag::x1_up;
+    else if (button == 5)
+      action.m.flag = down ? MouseFlag::x2_down : MouseFlag::x2_up;
     else
       return;
   } else {
@@ -6459,6 +6622,8 @@ void GuiApplication::ReleasePressedMouseButtons() {
     action.m.y = ui_->pointer_y;
     action.m.flag = button == 1   ? MouseFlag::left_up
                     : button == 2 ? MouseFlag::right_up
+                    : button == 4 ? MouseFlag::x1_up
+                    : button == 5 ? MouseFlag::x2_up
                                   : MouseFlag::middle_up;
     SendRemoteInput(action);
   }

@@ -178,6 +178,7 @@ void GuiRuntime::TickControllerTrust() {
       LOG_WARN("Reject controller: trusted device verification required; reason={}",
                action.rejection_reason);
       transfers_.Cancel(events.get(), action.id);
+      port_maps_.ClosePeer(action.id);
       remote_input_.Disconnect(action.id);
       CloseServerController(action.id);
     } else if (action.kind > 0) {

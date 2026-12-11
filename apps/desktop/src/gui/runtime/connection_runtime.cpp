@@ -256,6 +256,7 @@ void GuiRuntime::HandleServerControllerDisconnected(
     const std::string& remote_id, const char* reason) {
   if (auto events = ControllerEvents(remote_id))
     transfers_.Cancel(events.get(), remote_id);
+  port_maps_.ClosePeer(remote_id);
   {
     std::lock_guard lock(display_resolution_commands_mutex_);
     initial_display_resolutions_.erase(remote_id);
@@ -426,6 +427,7 @@ void GuiRuntime::CloseRemoteSession(std::shared_ptr<RemoteSession> props) {
     props->peer_events_->StopAccepting();
     transfers_.Cancel(props->peer_events_.get());
   }
+  port_maps_.ClosePeer(props->remote_id_);
   props->connection_established_ = false;
   props->streaming_ = false;
   props->connection_status_.store(MiniRtcConnectionStatus::MiniRtcConnectionClosed);
@@ -541,6 +543,7 @@ void GuiRuntime::CloseConnectionPeer() {
   }
   peer_events_->StopAccepting();
   transfers_.Cancel(peer_events_.get());
+  port_maps_.CloseAll();
   announcements_.Reset();
   std::vector<std::string> controllers;
   {
@@ -844,6 +847,7 @@ int GuiRuntime::ConnectTo(const std::string& remote_id, const char* password,
         MiniRtcAddDataStream(props->peer_, props->file_feedback_label_.c_str(), true);
         MiniRtcAddDataStream(props->peer_, props->clipboard_label_.c_str(), true);
         MiniRtcAddDataStream(props->peer_, kClipboardFilesStream, true);
+        MiniRtcAddDataStream(props->peer_, kPortMapStream, true);
 
         props->connection_status_.store(MiniRtcConnectionStatus::MiniRtcConnectionConnecting);
 

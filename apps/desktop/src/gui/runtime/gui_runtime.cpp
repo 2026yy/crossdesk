@@ -28,7 +28,7 @@
 namespace crossdesk {
 
 GuiRuntime::GuiRuntime()
-    : clipboard_(*this), devices_(*this), transfers_(*this), settings_(*this),
+    : clipboard_(*this), devices_(*this), transfers_(*this), port_maps_(*this), settings_(*this),
       keyboard_(*this),
       remote_input_(
           [this](const std::string& id, const RemoteAction& action) {
@@ -95,9 +95,7 @@ void GuiRuntime::SendRemoteInput(RemoteAction action, float wheel_delta) {
   if (target_id.empty()) return;
   const bool group = gallery_group_control_id_ == target_id;
   const bool releasing = mouse
-      ? action.m.flag == MouseFlag::left_up ||
-        action.m.flag == MouseFlag::right_up ||
-        action.m.flag == MouseFlag::middle_up
+      ? IsMouseButtonUp(action.m.flag)
       : action.type == ControlType::keyboard
           ? action.k.flag == KeyFlag::key_up : action.ks.pressed_count == 0;
   const auto available = [](const auto& props) {
@@ -157,9 +155,10 @@ void GuiRuntime::SendRemoteInput(RemoteAction action, float wheel_delta) {
       std::lock_guard cursor_lock(props->remote_cursor_state_mutex_);
       props->cursor_presentation_.NoteInput(SDL_GetTicks());
     }
-    // Keep Shift transitions, clicks and wheel gestures in the same reliable
-    // order. The receiver dispatches input by action type. Hover stays lossy.
-    const int result = mouse_move
+    // Hover stays lossy. On LAN, mouse clicks/wheel share that channel so a
+    // click cannot land before its last move; keyboard stays reliable.
+    const bool lan_mouse = mouse && props->lan_session_;
+    const int result = mouse_move || lan_mouse
         ? MiniRtcSendDataFrame(props->peer_, payload.data(), payload.size(),
                         props->data_label_.c_str())
         : MiniRtcSendReliableDataFrame(

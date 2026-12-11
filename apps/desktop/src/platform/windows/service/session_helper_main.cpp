@@ -1296,6 +1296,22 @@ InputInjectionResult InjectMouseInput(const SecureMouseRequest& request) {
       action_input.mi.dwFlags = MOUSEEVENTF_HWHEEL;
       action_input.mi.mouseData = request.wheel * 120;
       break;
+    case 9:
+      action_input.mi.dwFlags = MOUSEEVENTF_XDOWN;
+      action_input.mi.mouseData = XBUTTON1;
+      break;
+    case 10:
+      action_input.mi.dwFlags = MOUSEEVENTF_XUP;
+      action_input.mi.mouseData = XBUTTON1;
+      break;
+    case 11:
+      action_input.mi.dwFlags = MOUSEEVENTF_XDOWN;
+      action_input.mi.mouseData = XBUTTON2;
+      break;
+    case 12:
+      action_input.mi.dwFlags = MOUSEEVENTF_XUP;
+      action_input.mi.mouseData = XBUTTON2;
+      break;
     default:
       action_input.mi.dwFlags = 0;
       break;

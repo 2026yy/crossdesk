@@ -50,6 +50,9 @@ class FileTransferManager {
                      const std::string& remote);
   std::vector<FileTransferState::FileTransferInfo> BrowserTransfers(const std::string& remote);
   void CancelBrowserTransfer(const std::string& remote, uint32_t file_id);
+  std::string BrowserLocalPath() const;
+  std::string BrowserRemotePath(const std::string& remote) const;
+  void RememberBrowserPath(bool remote, const std::string& peer, const std::string& path);
 
  private:
   struct Sender {

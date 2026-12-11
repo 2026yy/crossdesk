@@ -34,7 +34,7 @@ class PlatformMouseController final : public MouseController {
   virtual int SendMouseCommand(RemoteAction remote_action, int display_index);
   bool SupportsNativeTouch() const override;
   bool InjectTouch(const std::vector<TouchContact>& frame, const DisplayInfo& display) override;
-  unsigned ReleasePressedButtons(unsigned mask = 7) override;
+  unsigned ReleasePressedButtons(unsigned mask = kMouseButtonMask) override;
   void UpdateDisplayInfoList(const std::vector<DisplayInfo>& display_info_list);
 
  private:

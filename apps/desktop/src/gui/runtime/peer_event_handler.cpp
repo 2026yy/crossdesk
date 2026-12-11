@@ -355,8 +355,10 @@ void PeerEventHandler::DispatchConnectionStatus(MiniRtcConnectionStatus status,
                             status == MiniRtcConnectionStatus::MiniRtcConnectionClosed;
   if (status == MiniRtcConnectionStatus::MiniRtcConnectionConnected)
     runtime->transfers_.Connected(handler, remote_id);
-  else if (disconnected)
+  else if (disconnected) {
     runtime->transfers_.Cancel(handler, remote_id);
+    runtime->port_maps_.ClosePeer(remote_id);
+  }
   std::shared_ptr<GuiRuntime::RemoteSession> props;
   {
     std::shared_lock lock(runtime->remote_sessions_mutex_);
@@ -716,6 +718,7 @@ std::string GuiRuntime::BuildHostInformation(bool advertise_trust,
   action.i.supports_deskhub_fps15 = true;
   action.i.supports_deskhub_bandwidth = true;
   action.i.supports_file_browser = UserSessionFeaturesAvailable();
+  action.i.supports_port_map = UserSessionFeaturesAvailable();
 #ifndef __OHOS__
   action.i.supports_file_clipboard = UserSessionFeaturesAvailable();
   action.i.file_clipboard_version = action.i.supports_file_clipboard ? 2 : 0;

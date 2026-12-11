@@ -133,6 +133,12 @@ private:
   void SyncFileTransferNotifications();
   void SyncClipboardFileNotification();
   void OpenFileManager(const std::string& remote);
+  // Outer UI: open dual-pane transfer without showing the remote stream window.
+  void OpenFileTransferFromUi(const std::string& remote_id);
+  void FlushPendingFileManagers();
+  void OpenPortMap(const std::string& remote);
+  void OpenPortMapFromUi(const std::string& remote_id);
+  void FlushPendingPortMaps();
   std::string SessionDisplayName(const std::string& remote);
   void CancelFileTransfer(uint32_t file_id);
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)

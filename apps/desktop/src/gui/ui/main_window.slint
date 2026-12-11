@@ -134,6 +134,8 @@ export global UiStrings {
     in-out property <string> refresh-password: "Refresh random password";
     in-out property <string> copied: "Local ID copied to clipboard";
     in-out property <string> connect: "Connect";
+    in-out property <string> file-transfer: "File transfer";
+    in-out property <string> port-map: "Port mapping";
     in-out property <string> settings: "Settings";
     in-out property <string> about: "About";
     in-out property <string> sponsorship-title: "Sponsorship";
@@ -978,6 +980,8 @@ export component MainWindow inherits Window {
     callback format-remote-id(string) -> string;
     callback connect-requested(string);
     callback recent-connect(string);
+    callback recent-file-transfer(string);
+    callback recent-port-map(string);
     callback recent-disconnect(string);
     callback recent-edit-alias(string, string);
     callback recent-delete(string);
@@ -2227,6 +2231,32 @@ export component MainWindow inherits Window {
                                     } else if action == 1 && !connection.incoming {
                                         root.open-device-groups(connection.remote-id, connection.display-name, connection.endpoint);
                                     }
+                                }
+                            }
+                            if !connection.incoming: WorkbenchButton {
+                                x: parent.width - self.width - 72px; y: 88px;
+                                width: 28px; height: 28px;
+                                soft: true;
+                                icon: FontAwesomeIcons.folder-open;
+                                tooltip: UiStrings.file-transfer;
+                                tooltip-above: true;
+                                clicked => {
+                                    root.copy-feedback = CopyFeedback.idle;
+                                    root.recent-tooltip-visible = false;
+                                    root.recent-file-transfer(connection.remote-id);
+                                }
+                            }
+                            if !connection.incoming: WorkbenchButton {
+                                x: parent.width - self.width - 40px; y: 88px;
+                                width: 28px; height: 28px;
+                                soft: true;
+                                icon: FontAwesomeIcons.right-left;
+                                tooltip: UiStrings.port-map;
+                                tooltip-above: true;
+                                clicked => {
+                                    root.copy-feedback = CopyFeedback.idle;
+                                    root.recent-tooltip-visible = false;
+                                    root.recent-port-map(connection.remote-id);
                                 }
                             }
                             if !connection.incoming: WorkbenchButton {

@@ -133,6 +133,8 @@ inline int ApplyMainWindowStrings(
   strings.set_copied(
       Text(localization::local_id_copied_to_clipboard[language]));
   strings.set_connect(Text(localization::connect[language]));
+  strings.set_file_transfer(Text(localization::server_send_file[language]));
+  strings.set_port_map(Text(localization::Literal("端口映射", language)));
   strings.set_settings(Text(localization::settings[language]));
   strings.set_about(Text(localization::about[language]));
   strings.set_sponsorship_title(Text(localization::sponsorship_title[language]));

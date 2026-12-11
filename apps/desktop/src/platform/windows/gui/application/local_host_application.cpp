@@ -39,14 +39,14 @@ bool GuiRuntime::ForwardUserSessionData(const std::string& id,
   if (!trusted && stream != control_data_label_) return true;
   const bool user_stream = stream == file_label_ || stream == file_feedback_label_ ||
       stream == clipboard_label_ || stream == web_clipboard::kStream ||
-      stream == kClipboardFilesStream;
+      stream == kClipboardFilesStream || stream == kPortMapStream;
   Json action;
   if ((stream == control_data_label_ || stream == kWebControlStream) && size <= 65536)
     action = Json::parse(data, data + size, nullptr, false);
   const auto type = action.is_object() ? action.value("type", Json{}) : Json{};
   const bool host_info = type == static_cast<int>(ControlType::host_infomation);
   const bool preview = type == "deskhub_preview";
-  const bool user_control = type == "file_browser" ||
+  const bool user_control = type == "file_browser" || type == "port_map" ||
       (stream == control_data_label_ && type == static_cast<int>(ControlType::microphone_request)) ||
       type == static_cast<int>(ControlType::privacy_command);
   const bool audio = type == static_cast<int>(ControlType::audio_capture);
@@ -282,7 +282,7 @@ void GuiApplication::TickLocalHost() {
             });
           } else if (stream == file_label_ || stream == file_feedback_label_ ||
                      stream == clipboard_label_ || stream == web_clipboard::kStream ||
-                     stream == kClipboardFilesStream ||
+                     stream == kClipboardFilesStream || stream == kPortMapStream ||
                      stream == control_data_label_) {
             // Forward PCM only after the user-session GUI opened its virtual cable.
             if (stream == control_data_label_ && bytes.size() <= 512) {
