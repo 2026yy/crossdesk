@@ -71,7 +71,8 @@ RemoteInputDispatcher::Result RemoteInputDispatcher::Push(
         tail.action->type == ControlType::touch_frame && tail.action->touch_display == action.touch_display &&
         std::equal(action.contacts.begin(), action.contacts.end(),
                    tail.action->contacts.begin(), tail.action->contacts.end(), [](const auto& a, const auto& b) {
-                     return a.id == b.id && a.phase == TouchPhase::move && b.phase == TouchPhase::move;
+                     return !a.pen && !b.pen && a.id == b.id &&
+                            a.phase == TouchPhase::move && b.phase == TouchPhase::move;
                    })) {
       tail.action = action;
       return Result::coalesced;
@@ -100,14 +101,21 @@ void RemoteInputDispatcher::Disconnect(const std::string& id) {
   ready_.notify_one();
 }
 
+bool RemoteInputDispatcher::CanContinueInput(const std::string& id) {
+  std::lock_guard lock(mutex_);
+  // A disconnect/overflow stays blocked until this worker runs cleanup, even
+  // if a new session with the same id connects before the current call returns.
+  return !stopping_ && connected_.count(id) && !blocked_.count(id);
+}
+
 void RemoteInputDispatcher::WaitIdle() {
   std::unique_lock lock(mutex_);
   idle_.wait(lock, [this] { return pending_.empty() && !executing_; });
 }
 
-bool RemoteInputDispatcher::HasPendingReleases() {
+bool RemoteInputDispatcher::HasPendingWork() {
   std::lock_guard lock(mutex_);
-  return !blocked_.empty();
+  return executing_ || !pending_.empty() || !blocked_.empty();
 }
 
 void RemoteInputDispatcher::Stop() {
@@ -138,9 +146,8 @@ bool RemoteInputDispatcher::IsMove(const RemoteAction& action) {
 }
 
 unsigned RemoteInputDispatcher::MouseUpMask(const RemoteAction& action) {
-  if (action.type != ControlType::mouse) return 0;
-  const int index = MouseButtonIndex(action.m.flag);
-  return index < 0 || !IsMouseButtonUp(action.m.flag) ? 0 : 1u << index;
+  if (action.type != ControlType::mouse || !IsMouseButtonUp(action.m.flag)) return 0;
+  return 1u << MouseButtonIndex(action.m.flag);
 }
 
 void RemoteInputDispatcher::RemoveResetsLocked() {

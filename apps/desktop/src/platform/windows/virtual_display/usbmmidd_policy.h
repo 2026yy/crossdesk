@@ -17,7 +17,7 @@
 namespace crossdesk {
 
 // Amyuni "USB Mobile Monitor" indirect display driver (usbmmidd_v2). The
-// package ships deviceinstaller64.exe, usbmmIdd.inf/.cat and usbmmIdd.dll. It
+// package ships x86/x64 installers, usbmmIdd.inf/.cat and usbmmIdd.dll. It
 // is bundled from apps/desktop/resources/windows/usbmmidd_v2 by the installer
 // and the portable archive; a user may also drop it next to the executables.
 inline constexpr wchar_t kUsbmmiddHardwareId[] = L"usbmmidd";
@@ -28,11 +28,6 @@ inline constexpr wchar_t kUsbmmiddInstallMarkerValue[] =
     L"UsbmmiddDriverInstalled";
 inline constexpr wchar_t kUsbmmiddAdapterDescription[] =
     L"USB Mobile Monitor Virtual Display";
-#if defined(_WIN64)
-inline constexpr wchar_t kUsbmmiddInstallerName[] = L"deviceinstaller64.exe";
-#else
-inline constexpr wchar_t kUsbmmiddInstallerName[] = L"deviceinstaller.exe";
-#endif
 inline constexpr wchar_t kUsbmmiddInfName[] = L"usbmmidd.inf";
 inline constexpr const wchar_t* kUsbmmiddPackageDirectories[] = {
     L"usbmmidd_v2", L"usbmmidd", L"drivers\\usbmmidd_v2"};
@@ -45,8 +40,10 @@ inline constexpr char kCrossDeskVirtualDisplayStatusCommand[] =
     "virtual-display-status";
 inline constexpr char kCrossDeskVirtualDisplayPlugCommandPrefix[] =
     "virtual-display-plug:";
+inline constexpr char kCrossDeskPrivacyDisplayPlugCommand[] = "virtual-display-plug:privacy";
 inline constexpr char kCrossDeskVirtualDisplayUnplugCommand[] =
     "virtual-display-unplug";
+inline constexpr char kCrossDeskPrivacyDisplayUnplugCommand[] = "virtual-display-unplug:privacy";
 
 struct VirtualDisplayMode {
   int width = 0;
@@ -116,15 +113,19 @@ inline bool ChooseVirtualDisplayMode(
 }
 
 // "virtual-display-plug:1920x1080"
-inline std::string BuildVirtualDisplayPlugCommand(VirtualDisplayMode mode) {
-  return std::string(kCrossDeskVirtualDisplayPlugCommandPrefix) +
+inline std::string BuildVirtualDisplayPlugCommand(VirtualDisplayMode mode,
+                                                  bool for_privacy = false) {
+  return (for_privacy ? std::string(kCrossDeskPrivacyDisplayPlugCommand) + ":"
+                      : std::string(kCrossDeskVirtualDisplayPlugCommandPrefix)) +
          std::to_string(mode.width) + "x" + std::to_string(mode.height);
 }
 
 inline bool ParseVirtualDisplayPlugCommand(const std::string& command,
-                                           VirtualDisplayMode* mode) {
+                                           VirtualDisplayMode* mode,
+                                           bool for_privacy = false) {
   if (mode == nullptr) return false;
-  const std::string prefix(kCrossDeskVirtualDisplayPlugCommandPrefix);
+  const std::string prefix = for_privacy ? std::string(kCrossDeskPrivacyDisplayPlugCommand) + ":"
+                                         : kCrossDeskVirtualDisplayPlugCommandPrefix;
   if (command.rfind(prefix, 0) != 0) return false;
   const std::string payload = command.substr(prefix.size());
   const size_t separator = payload.find('x');

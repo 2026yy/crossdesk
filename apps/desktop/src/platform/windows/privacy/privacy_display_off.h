@@ -30,6 +30,10 @@ class WindowsPrivacyDisplayOff {
 enum class PrivacyOutputState { inactive, transitioning, isolated };
 PrivacyOutputState GetWindowsPrivacyOutputState();
 
+// Delay restoration until the last reference releases the guard or it times out.
+std::shared_ptr<void> HoldWindowsPrivacyDisplayRestore();
+bool RenewWindowsPrivacyDisplayRestoreHold();
+
 int RunWindowsPrivacyDisplayGuard(int argc, char** argv);
 
 }  // namespace crossdesk

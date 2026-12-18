@@ -11,7 +11,7 @@ ARCH="x64"
 BINARY_ARCH="x86_64"
 IDENTIFIER="cn.crossdesk.app"
 ICON_PATH="${PROJECT_ROOT}/apps/desktop/resources/macos/crossdesk.icns"
-MACOS_MIN_VERSION="14.0"
+MACOS_MIN_VERSION="13.0"
 
 if [[ $# -ne 1 ]]; then
     echo "Usage: $0 <version>" >&2
@@ -112,8 +112,6 @@ cat > "${CONTENTS_DIR}/Info.plist" <<EOF
     <string>${MACOS_MIN_VERSION}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
-    <key>NSAppleEventsUsageDescription</key>
-    <string>应用需要发送 Apple 事件</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>应用需要录屏权限以捕获屏幕内容</string>
 </dict>

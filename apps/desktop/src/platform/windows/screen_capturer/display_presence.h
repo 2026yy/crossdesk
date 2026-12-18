@@ -32,8 +32,10 @@ struct DisplayPresenceProbe {
   size_t unidentified_targets = 0; // available targets with no monitor identity
   size_t target_query_failures = 0;
   size_t embedded_or_virtual_targets = 0; // independent of an external monitor
+  size_t internal_panel_targets = 0;
   size_t edid_targets = 0;
   size_t monitor_path_targets = 0;
+  LONG query_error = ERROR_SUCCESS;
 };
 
 // Pure policy, kept separate from Win32 so it can be tested with fixtures.
@@ -64,20 +66,48 @@ inline DisplayPresence ClassifyDisplayPresence(
   return DisplayPresence::unknown;
 }
 
-inline bool IsEmbeddedOrVirtualTarget(
+// A disconnected session can report zero devices and only a WinDisc desktop.
+// Access failures and racing buffer sizes cannot establish display loss.
+inline bool HasUnknownEmptyDisplayTopology(const DisplayPresenceProbe& probe) {
+  return !probe.query_succeeded && probe.query_error != ERROR_ACCESS_DENIED &&
+         probe.query_error != ERROR_INSUFFICIENT_BUFFER &&
+         probe.active_paths == 0 && probe.available_targets == 0 &&
+         probe.desktop_devices == 0 && probe.attached_monitors == 0;
+}
+
+inline bool IsInternalPanelTarget(
     DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY technology) {
   switch (technology) {
     case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL:
     case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS:
     case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED:
     case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED:
-    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST:
-    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED:
-    case DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL:
       return true;
     default:
       return false;
   }
+}
+
+inline bool IsEmbeddedOrVirtualTarget(
+    DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY technology) {
+  return IsInternalPanelTarget(technology) ||
+         technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST ||
+         technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED ||
+         technology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL;
+}
+
+// A closed laptop can keep its EDID and logical desktop after the panel's
+// monitor interface disappears. GDI can still read this composed desktop.
+inline bool PreferGdiForClosedPanel(const DisplayPresenceProbe& probe,
+                                    bool lid_closed, bool previously_preferred) {
+  if (!probe.query_succeeded || probe.target_query_failures != 0)
+    return previously_preferred;
+  // The lid-open event can arrive before the panel's monitor interface. Keep
+  // serving frames until CCD or EnumDisplayDevices shows the topology changed.
+  return (lid_closed || previously_preferred) && probe.active_paths == 1 &&
+         probe.available_targets == 1 && probe.internal_panel_targets == 1 &&
+         probe.monitor_path_targets == 0 &&
+         probe.desktop_devices == 1 && probe.attached_monitors == 0;
 }
 
 inline bool HasDisplayTargetIdentity(
@@ -95,15 +125,16 @@ inline DisplayPresenceProbe ProbeDisplayPresence() {
   for (int attempt = 0; attempt < 4 && !probe.query_succeeded; ++attempt) {
     UINT32 path_count = 0;
     UINT32 mode_count = 0;
-    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count,
-                                    &mode_count) != ERROR_SUCCESS) break;
+    probe.query_error = GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS,
+                                                   &path_count, &mode_count);
+    if (probe.query_error != ERROR_SUCCESS) break;
     std::vector<DISPLAYCONFIG_PATH_INFO> paths((std::max)(path_count, 1u));
     std::vector<DISPLAYCONFIG_MODE_INFO> modes((std::max)(mode_count, 1u));
-    const LONG status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count,
+    probe.query_error = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count,
                                            paths.data(), &mode_count,
                                            modes.data(), nullptr);
-    if (status == ERROR_INSUFFICIENT_BUFFER) continue;
-    if (status != ERROR_SUCCESS) break;
+    if (probe.query_error == ERROR_INSUFFICIENT_BUFFER) continue;
+    if (probe.query_error != ERROR_SUCCESS) break;
     probe.query_succeeded = true;
     for (UINT32 index = 0; index < path_count; ++index) {
       if (!(paths[index].flags & DISPLAYCONFIG_PATH_ACTIVE)) continue;
@@ -112,6 +143,7 @@ inline DisplayPresenceProbe ProbeDisplayPresence() {
       const auto& info = paths[index].targetInfo;
       if (!info.targetAvailable) continue;
       ++probe.available_targets;
+      if (IsInternalPanelTarget(info.outputTechnology)) ++probe.internal_panel_targets;
       if (IsEmbeddedOrVirtualTarget(info.outputTechnology))
         ++probe.embedded_or_virtual_targets;
       DISPLAYCONFIG_TARGET_DEVICE_NAME target{};

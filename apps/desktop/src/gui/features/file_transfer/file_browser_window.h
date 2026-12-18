@@ -7,6 +7,8 @@
 #ifndef _FILE_BROWSER_WINDOW_H_
 #define _FILE_BROWSER_WINDOW_H_
 
+#include "application/window_work_area.h"
+#include "config_center/theme_preference.h"
 #include "crossdesk_ui.h"
 #include "features/file_transfer/file_transfer_manager.h"
 #include <optional>
@@ -18,8 +20,9 @@ class FileBrowserWindow {
  public:
   FileBrowserWindow(FileTransferManager& transfers, std::string remote,
                     bool controller, int language);
-  void Show();
+  void Show(bool expand_tasks = false);
   void SetPeerName(const std::string& name);
+  void SetTheme(ThemePreference preference);
   void UpdateActionLabels(int language);
   // False means this connection ended; the UI owner should discard the window.
   bool Tick();
@@ -60,7 +63,6 @@ class FileBrowserWindow {
   };
   void Navigate(bool remote, const std::string& path, bool tree = false);
   void OpenDirectory(bool remote, const std::string& path);
-  bool CenterOnScreen();
   void ShowWhenReady();
   void UpdatePane(bool remote);
   void SortEntries(Pane& pane);
@@ -75,6 +77,9 @@ class FileBrowserWindow {
   bool QueueTransfer(bool download, const std::vector<std::string>& paths,
                      const std::string& destination);
   void Transfer(bool download);
+  using FileInfo = FileTransferManager::FileTransferState::FileTransferInfo;
+  ui::BrowserTask TaskRow(const FileInfo& task) const;
+  void UpdateTasks(std::chrono::steady_clock::time_point now);
   void Notice(const std::string& message, bool error);
   std::string Error(const std::string& code) const;
   std::string Tr(const char* chinese, const char* english) const;
@@ -85,13 +90,14 @@ class FileBrowserWindow {
   bool disconnected_ = false;
   bool show_pending_ = false;
   bool home_fallback_tried_[2] = {false, false};
+  window_work_area::WindowFit fit_;
   slint::ComponentHandle<ui::FileBrowserWindow> window_ = ui::FileBrowserWindow::create();
   Pane panes_[2];
   std::shared_ptr<int> drag_owner_ = std::make_shared<int>(0);
   std::shared_ptr<const std::vector<std::string>> drag_selection_[2];
   uint64_t drag_epoch_ = 0;
   std::map<uint32_t, Request> requests_;
-  std::set<uint32_t> dismissed_, completed_;
+  std::set<uint32_t> dismissed_, completed_, expanded_tasks_;
   std::map<uint32_t, FileTransferManager::FileTransferState::FileTransferInfo> history_;
   std::shared_ptr<slint::VectorModel<ui::BrowserTask>> tasks_ =
       std::make_shared<slint::VectorModel<ui::BrowserTask>>();

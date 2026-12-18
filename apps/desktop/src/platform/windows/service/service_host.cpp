@@ -13,17 +13,21 @@
 #include <ctime>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <type_traits>
 
 #include "interactive_state.h"
 #include "interactive_desktop.h"
 #include "desktop_transition_policy.h"
 #include "named_pipe_deadline.h"
 #include "path_manager.h"
+#include "platform/single_instance.h"
+#include "platform/windows/executable_path.h"
 #include "rd_log.h"
 #include "session_helper_shared.h"
 #include "session_ui_processes.h"
@@ -40,13 +44,14 @@ using Json = nlohmann::json;
 
 constexpr char kSecureDesktopKeyboardIpcCommandPrefix[] = "secure-input-key:";
 constexpr char kSecureDesktopMouseIpcCommandPrefix[] = "secure-input-mouse:";
+constexpr char kRelativeMouseIpcCommandPrefix[] = "secure-input-relative-mouse:";
 constexpr wchar_t kCrossDeskClientProcessName[] = L"crossdesk.exe";
 constexpr DWORD kCrossDeskClientMonitorIntervalMs = 1000;
 constexpr ULONGLONG kCrossDeskClientMonitorStartupGraceMs = 5000;
 constexpr ULONGLONG kSasSecureDesktopGraceMs = 15000;
 constexpr ULONGLONG kUserDesktopInputIdleMs = 5000;
-constexpr DWORD kActiveSessionPollMs = 250;
-constexpr DWORD kIdleSessionPollMs = 2000;
+constexpr DWORD kIdleSessionPollMs = 30000;
+constexpr DWORD kSessionRetryMs = 2000;
 constexpr ULONGLONG kInteractiveActivityMs = 2000;
 
 // Services and clients can be upgraded separately. Older hosts publish their
@@ -79,6 +84,7 @@ struct InputDesktopInfo {
 };
 
 struct SecureDesktopMouseRequest {
+  bool relative = false;
   int x = 0;
   int y = 0;
   int wheel = 0;
@@ -97,15 +103,6 @@ struct ScopedEnvironmentBlock {
 
 std::wstring Utf8ToWide(const std::string& value);
 std::string WideToUtf8(const std::wstring& value);
-
-std::wstring GetCurrentExecutablePathW() {
-  wchar_t path[MAX_PATH] = {0};
-  DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
-  if (length == 0 || length >= MAX_PATH) {
-    return L"";
-  }
-  return std::wstring(path, length);
-}
 
 std::wstring QuoteWindowsArgument(const std::wstring& value) {
   std::wstring escaped = L"\"";
@@ -126,7 +123,7 @@ void InitializeServiceLogger() {
     PathManager path_manager("CrossDesk");
     std::filesystem::path log_path = path_manager.GetLogPath() / "service";
     if (!log_path.empty() && path_manager.CreateDirectories(log_path)) {
-      InitLogger(log_path.string());
+      InitLogger(log_path);
       return;
     }
     InitLogger("logs/service");
@@ -201,7 +198,14 @@ std::string BuildErrorJson(const char* error, DWORD error_code = 0) {
   return stream.str();
 }
 
-bool HasRunningCrossDeskClientProcess() {
+using ClientProcess = std::unique_ptr<void, decltype(&CloseHandle)>;
+
+bool HasRunningCrossDeskClientProcess(ClientProcess& client) {
+  // Keep the monitor's regular heartbeat, but only rediscover clients after
+  // the tracked process exits. Another instance may already have replaced it.
+  if (client && WaitForSingleObject(client.get(), 0) == WAIT_TIMEOUT) return true;
+  client.reset();
+
   HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
   if (snapshot == INVALID_HANDLE_VALUE) {
     LOG_ERROR("CreateToolhelp32Snapshot failed, error={}", GetLastError());
@@ -223,6 +227,18 @@ bool HasRunningCrossDeskClientProcess() {
   do {
     if (_wcsicmp(entry.szExeFile, kCrossDeskClientProcessName) == 0) {
       CloseHandle(snapshot);
+      // The PID may have been recycled since the snapshot. If we cannot
+      // confirm the image, keep the service alive and retry next tick.
+      client.reset(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                               FALSE, entry.th32ProcessID));
+      if (!client) return true;
+      wchar_t path[32768];
+      DWORD size = ARRAYSIZE(path);
+      if (!QueryFullProcessImageNameW(client.get(), 0, path, &size) ||
+          _wcsicmp(std::filesystem::path(path).filename().c_str(),
+                   kCrossDeskClientProcessName) != 0) {
+        client.reset();
+      }
       return true;
     }
   } while (Process32NextW(snapshot, &entry));
@@ -237,11 +253,12 @@ bool HasRunningCrossDeskClientProcess() {
   return false;
 }
 
-bool GrantCrossDeskServiceStartAccessToAuthenticatedUsers(SC_HANDLE service) {
-  if (service == nullptr) {
-    return false;
-  }
+struct ServiceInstallResult {
+  DWORD error = ERROR_SUCCESS;
+  std::string step;
+};
 
+ServiceInstallResult GrantCrossDeskServiceStartAccessToAuthenticatedUsers(SC_HANDLE service) {
   PACL existing_dacl = nullptr;
   PACL updated_dacl = nullptr;
   PSECURITY_DESCRIPTOR security_descriptor = nullptr;
@@ -249,8 +266,7 @@ bool GrantCrossDeskServiceStartAccessToAuthenticatedUsers(SC_HANDLE service) {
       GetSecurityInfo(service, SE_SERVICE, DACL_SECURITY_INFORMATION, nullptr,
                       nullptr, &existing_dacl, nullptr, &security_descriptor);
   if (error != ERROR_SUCCESS) {
-    LOG_ERROR("GetSecurityInfo failed, error={}", error);
-    return false;
+    return {error, "GetSecurityInfo"};
   }
 
   BYTE sid_buffer[SECURITY_MAX_SID_SIZE] = {0};
@@ -258,9 +274,8 @@ bool GrantCrossDeskServiceStartAccessToAuthenticatedUsers(SC_HANDLE service) {
   if (!CreateWellKnownSid(WinAuthenticatedUserSid, nullptr, sid_buffer,
                           &sid_size)) {
     error = GetLastError();
-    LOG_ERROR("CreateWellKnownSid failed, error={}", error);
     LocalFree(security_descriptor);
-    return false;
+    return {error, "CreateWellKnownSid"};
   }
 
   EXPLICIT_ACCESSW access{};
@@ -274,23 +289,16 @@ bool GrantCrossDeskServiceStartAccessToAuthenticatedUsers(SC_HANDLE service) {
 
   error = SetEntriesInAclW(1, &access, existing_dacl, &updated_dacl);
   if (error != ERROR_SUCCESS) {
-    LOG_ERROR("SetEntriesInAclW failed, error={}", error);
     LocalFree(security_descriptor);
-    return false;
+    return {error, "SetEntriesInAclW"};
   }
 
   error = SetSecurityInfo(service, SE_SERVICE, DACL_SECURITY_INFORMATION,
                           nullptr, nullptr, updated_dacl, nullptr);
-  if (error != ERROR_SUCCESS) {
-    LOG_ERROR("SetSecurityInfo failed, error={}", error);
-    LocalFree(updated_dacl);
-    LocalFree(security_descriptor);
-    return false;
-  }
-
   LocalFree(updated_dacl);
   LocalFree(security_descriptor);
-  return true;
+  if (error != ERROR_SUCCESS) return {error, "SetSecurityInfo"};
+  return {};
 }
 
 std::string QueryNamedPipeMessage(const std::wstring& pipe_name,
@@ -316,9 +324,10 @@ std::string BuildSecureDesktopKeyboardIpcCommand(int key_code, bool is_down,
 }
 
 std::string BuildSecureDesktopMouseIpcCommand(int x, int y, int wheel,
-                                              int flag) {
+                                             int flag, bool relative) {
   std::ostringstream stream;
-  stream << kSecureDesktopMouseIpcCommandPrefix << x << ":" << y << ":" << wheel
+  stream << (relative ? kRelativeMouseIpcCommandPrefix : kSecureDesktopMouseIpcCommandPrefix)
+         << x << ":" << y << ":" << wheel
          << ":" << flag;
   return stream.str();
 }
@@ -340,11 +349,12 @@ std::string BuildSecureInputHelperKeyboardCommand(
 }
 
 std::string BuildSecureInputHelperMouseCommand(
-    int x, int y, int wheel, int flag,
+    int x, int y, int wheel, int flag, bool relative,
     const std::string& interactive_stage,
     const std::string& interactive_desktop) {
   std::ostringstream stream;
-  stream << kCrossDeskSecureInputMouseCommandPrefix << x << ":" << y << ":"
+  stream << (relative ? kCrossDeskRelativeMouseCommandPrefix : kCrossDeskSecureInputMouseCommandPrefix)
+         << x << ":" << y << ":"
          << wheel << ":" << flag;
   if (!interactive_stage.empty()) {
     stream << ":" << interactive_stage;
@@ -434,11 +444,13 @@ bool ParseSecureDesktopMouseIpcCommand(const std::string& command,
     return false;
   }
 
-  if (command.rfind(kSecureDesktopMouseIpcCommandPrefix, 0) != 0) {
+  request_out->relative = command.rfind(kRelativeMouseIpcCommandPrefix, 0) == 0;
+  if (!request_out->relative && command.rfind(kSecureDesktopMouseIpcCommandPrefix, 0) != 0) {
     return false;
   }
 
-  const size_t x_begin = sizeof(kSecureDesktopMouseIpcCommandPrefix) - 1;
+  const size_t x_begin = request_out->relative ? sizeof(kRelativeMouseIpcCommandPrefix) - 1
+                                               : sizeof(kSecureDesktopMouseIpcCommandPrefix) - 1;
   size_t separator = command.find(':', x_begin);
   if (separator == std::string::npos) {
     return false;
@@ -1061,6 +1073,7 @@ int CrossDeskServiceHost::InitializeRuntime() {
   session_helper_report_lock_app_visible_ = false;
   session_helper_report_logon_ui_visible_ = false;
   session_helper_report_consent_ui_visible_ = false;
+  session_helper_report_ui_processes_complete_ = false;
   session_helper_report_secure_desktop_active_ = false;
   session_helper_report_credential_ui_visible_ = false;
   session_helper_report_unlock_ui_visible_ = false;
@@ -1143,6 +1156,7 @@ void CrossDeskServiceHost::RequestStop() {
 void CrossDeskServiceHost::ClientProcessMonitorLoop() {
   const ULONGLONG monitor_started_at = GetTickCount64();
   uint64_t logoff_generation = unattended_logoff_generation_.load();
+  ClientProcess client(nullptr, CloseHandle);
 
   while (stop_event_ != nullptr) {
     DWORD wait_result =
@@ -1168,12 +1182,17 @@ void CrossDeskServiceHost::ClientProcessMonitorLoop() {
       StopUnattendedHost();
     }
     if (unattended_process_) {
-      // Count observed monitor intervals so suspend does not consume the grace
-      // period. An offline signaling server still has a responsive host loop.
-      const bool progressed = WaitForSingleObject(unattended_heartbeat_, 0) == WAIT_OBJECT_0;
-      if (unattended_health_.Expired(progressed, kCrossDeskClientMonitorIntervalMs)) {
+      // The manual-reset suspend event takes priority. Leave any heartbeat
+      // queued until Windows lets the host run again.
+      const HANDLE activity[] = {unattended_suspended_, unattended_heartbeat_};
+      const DWORD signal = WaitForMultipleObjects(2, activity, FALSE, 0);
+      const bool progressed = signal == WAIT_OBJECT_0 + 1;
+      if (signal != WAIT_OBJECT_0 &&
+          unattended_health_.Expired(progressed, kCrossDeskClientMonitorIntervalMs)) {
         const DWORD pid = GetProcessId(unattended_process_);
-        if (HasRecentHostStatus(pid, unattended_session_)) {
+        // The host can suspend or resume while the legacy status file is read.
+        if (HasRecentHostStatus(pid, unattended_session_) ||
+            WaitForMultipleObjects(2, activity, FALSE, 0) != WAIT_TIMEOUT) {
           unattended_health_.Expired(true, kCrossDeskClientMonitorIntervalMs);
         } else {
           LOG_WARN("Unattended host main loop stopped responding; restarting pid={}", pid);
@@ -1182,8 +1201,10 @@ void CrossDeskServiceHost::ClientProcessMonitorLoop() {
       }
     }
     const DWORD console_session = WTSGetActiveConsoleSessionId();
+    bool standalone_gui = false;
+    const bool gui_present = SharedHostIdentity::GuiPresent(&standalone_gui);
     const auto action =
-        UnattendedAction((enabled || SharedHostIdentity::GuiPresent()) &&
+        UnattendedAction(!standalone_gui && (enabled || gui_present) &&
                              SharedHostIdentity::Configured(), console_session,
                          unattended_process_ != nullptr, unattended_session_);
     if (action == UnattendedProcessAction::stop) StopUnattendedHost();
@@ -1193,16 +1214,19 @@ void CrossDeskServiceHost::ClientProcessMonitorLoop() {
         WaitForSingleObject(stop_event_, 4000);
       }
     }
-    // An enabled host is independent of the GUI, including while Windows is
-    // between console sessions or the host is retrying startup.
-    if (enabled) continue;
+    // An enabled host is independent of the GUI. A validated GUI owner
+    // already proves liveness, so only clients without a marker need discovery.
+    if (enabled || gui_present) {
+      client.reset();
+      continue;
+    }
 
     if (GetTickCount64() - monitor_started_at <
         kCrossDeskClientMonitorStartupGraceMs) {
       continue;
     }
 
-    if (HasRunningCrossDeskClientProcess()) {
+    if (HasRunningCrossDeskClientProcess(client)) {
       continue;
     }
 
@@ -1229,9 +1253,11 @@ bool CrossDeskServiceHost::LaunchUnattendedHost(DWORD session_id) {
         "Repaired machine identity directory permissions before host launch: {}",
         directory_diagnostic);
   }
-  const auto executable =
-      std::filesystem::path(GetCurrentExecutablePathW()).parent_path() /
-      L"CrossDesk.exe";
+  const auto executable = platform::SiblingExecutablePath(L"CrossDesk.exe");
+  if (executable.empty()) {
+    LOG_ERROR("Cannot resolve the unattended host next to the running service");
+    return false;
+  }
   GUID nonce{};
   wchar_t guid[40]{};
   if (FAILED(CoCreateGuid(&nonce)) || !StringFromGUID2(nonce, guid, 40))
@@ -1249,9 +1275,14 @@ bool CrossDeskServiceHost::LaunchUnattendedHost(DWORD session_id) {
   HANDLE heartbeat = CreateEventW(&attributes, FALSE, FALSE,
                                   (event_name + L".heartbeat").c_str());
   const DWORD heartbeat_error = GetLastError();
+  HANDLE suspended = CreateEventW(&attributes, TRUE, FALSE,
+                                  (event_name + L".suspended").c_str());
+  const DWORD suspended_error = GetLastError();
   LocalFree(descriptor);
   if (!event || event_error == ERROR_ALREADY_EXISTS ||
-      !heartbeat || heartbeat_error == ERROR_ALREADY_EXISTS) {
+      !heartbeat || heartbeat_error == ERROR_ALREADY_EXISTS ||
+      !suspended || suspended_error == ERROR_ALREADY_EXISTS) {
+    if (suspended) CloseHandle(suspended);
     if (heartbeat) CloseHandle(heartbeat);
     if (event) CloseHandle(event);
     return false;
@@ -1282,6 +1313,7 @@ bool CrossDeskServiceHost::LaunchUnattendedHost(DWORD session_id) {
   }
   if (process.hThread) CloseHandle(process.hThread);
   if (!created) {
+    CloseHandle(suspended);
     CloseHandle(heartbeat);
     CloseHandle(event);
     LOG_WARN("Unattended host launch failed: session={}, error={}", session_id,
@@ -1289,8 +1321,10 @@ bool CrossDeskServiceHost::LaunchUnattendedHost(DWORD session_id) {
     return false;
   }
   unattended_process_ = process.hProcess;
+  unattended_process_id_ = process.dwProcessId;
   unattended_stop_event_ = event;
   unattended_heartbeat_ = heartbeat;
+  unattended_suspended_ = suspended;
   unattended_health_ = {};
   unattended_session_ = session_id;
   LOG_INFO("Unattended host started: session={}, pid={}", session_id,
@@ -1299,6 +1333,7 @@ bool CrossDeskServiceHost::LaunchUnattendedHost(DWORD session_id) {
 }
 
 void CrossDeskServiceHost::StopUnattendedHost() {
+  unattended_process_id_ = 0;
   if (unattended_stop_event_) SetEvent(unattended_stop_event_);
   if (unattended_process_) WaitForSingleObject(unattended_process_, 5000);
   if (unattended_process_ &&
@@ -1310,6 +1345,8 @@ void CrossDeskServiceHost::StopUnattendedHost() {
     CloseHandle(unattended_process_);
   }
   if (unattended_heartbeat_) CloseHandle(unattended_heartbeat_);
+  if (unattended_suspended_) CloseHandle(unattended_suspended_);
+  unattended_suspended_ = nullptr;
   unattended_heartbeat_ = nullptr;
   if (unattended_stop_event_) CloseHandle(unattended_stop_event_);
   unattended_process_ = unattended_stop_event_ = nullptr;
@@ -1483,8 +1520,7 @@ void CrossDeskServiceHost::IpcServerLoop() {
 }
 
 std::optional<uint64_t> CrossDeskServiceHost::RefreshSessionState() {
-  // WTS/process enumeration can be slow. Requests can use a recent sample
-  // while the worker queries Windows for the next one.
+  // Requests can use a recent sample while the worker queries WTS.
   const ULONGLONG probe_started = GetTickCount64();
   uint64_t generation = 0;
   {
@@ -1494,7 +1530,6 @@ std::optional<uint64_t> CrossDeskServiceHost::RefreshSessionState() {
   const DWORD session = WTSGetActiveConsoleSessionId();
   DWORD process_session = 0xFFFFFFFF;
   ProcessIdToSessionId(GetCurrentProcessId(), &process_session);
-  const auto processes = QuerySessionUiProcesses(session);
   const InputDesktopInfo desktop = GetInputDesktopInfo();
   std::wstring username;
   const bool prelogin = !GetSessionUserName(session, &username) || username.empty();
@@ -1515,8 +1550,6 @@ std::optional<uint64_t> CrossDeskServiceHost::RefreshSessionState() {
     user_desktop_input_until_tick_ = 0;
   }
   process_session_id_ = process_session;
-  logon_ui_visible_ = processes.logon;
-  consent_ui_visible_ = processes.consent;
   input_desktop_available_ = desktop.available;
   input_desktop_error_code_ = desktop.error_code;
   input_desktop_name_ = desktop.name;
@@ -1543,8 +1576,6 @@ std::optional<uint64_t> CrossDeskServiceHost::RefreshSessionState() {
     session_lock_state_known_ = true;
   } else {
     session_lock_state_known_ = false;
-    session_locked_ =
-        (logon_ui_visible_ || secure_desktop_active_) && !prelogin_;
   }
   return generation;
 }
@@ -1563,6 +1594,7 @@ void CrossDeskServiceHost::ResetSessionHelperReportedStateLocked(
   session_helper_report_lock_app_visible_ = false;
   session_helper_report_logon_ui_visible_ = false;
   session_helper_report_consent_ui_visible_ = false;
+  session_helper_report_ui_processes_complete_ = false;
   session_helper_report_secure_desktop_active_ = false;
   session_helper_report_credential_ui_visible_ = false;
   session_helper_report_unlock_ui_visible_ = false;
@@ -1695,14 +1727,7 @@ std::string CrossDeskServiceHost::ResolveInteractiveDesktopLocked(
 }
 
 std::wstring CrossDeskServiceHost::GetSessionHelperPath() const {
-  std::wstring current_executable = GetCurrentExecutablePathW();
-  if (current_executable.empty()) {
-    return L"";
-  }
-
-  return (std::filesystem::path(current_executable).parent_path() /
-          L"crossdesk_session_helper.exe")
-      .wstring();
+  return platform::SiblingExecutablePath(L"crossdesk_session_helper.exe").wstring();
 }
 
 std::wstring CrossDeskServiceHost::GetSessionHelperStopEventName(
@@ -2203,6 +2228,8 @@ void CrossDeskServiceHost::RefreshSessionHelperReportedState() {
       json.value("logon_ui_visible", false);
   session_helper_report_consent_ui_visible_ =
       json.value("consent_ui_visible", false);
+  session_helper_report_ui_processes_complete_ =
+      json.value("ui_processes_complete", false);
   session_helper_report_secure_desktop_active_ =
       json.value("secure_desktop_active", false);
   session_helper_report_credential_ui_visible_ =
@@ -2301,6 +2328,14 @@ std::string CrossDeskServiceHost::HandleIpcCommand(const std::string& command,
     return "{\"ok\":true,\"reply\":\"pong\"}";
   }
   if (normalized == "host-presence") return ReadUnattendedHostPresence();
+  if (normalized == "runtime-builds") {
+    const auto pid = unattended_process_id_.load();
+    const auto host = ReadLiveHostBuildId(pid);
+    const auto registration = QueryCrossDeskServiceRegistration(platform::CurrentExecutablePath());
+    return Json{{"service", WindowsHostBuildId()},
+                {"registered_binary", registration == ServiceRegistrationState::current},
+                {"host", unattended_process_id_.load() == pid ? host : ""}}.dump();
+  }
   if (normalized == "status") {
     return BuildStatusResponse(client_session_id);
   }
@@ -2320,7 +2355,7 @@ std::string CrossDeskServiceHost::HandleIpcCommand(const std::string& command,
   if (ParseSecureDesktopMouseIpcCommand(normalized, &mouse_request)) {
     return SendSecureDesktopMouseInput(client_session_id, mouse_request.x,
                                         mouse_request.y, mouse_request.wheel,
-                                        mouse_request.flag);
+                                        mouse_request.flag, mouse_request.relative);
   }
   return BuildErrorJson("unknown_command");
 }
@@ -2330,16 +2365,41 @@ void CrossDeskServiceHost::WakeSessionState() {
 }
 
 void CrossDeskServiceHost::SessionStateLoop() {
-  HANDLE events[] = {stop_event_, session_state_event_};
   while (WaitForSingleObject(stop_event_, 0) != WAIT_OBJECT_0) {
     RefreshInteractiveState();
-    DWORD interval;
+    // Only this worker replaces helper handles until shutdown joins it.
+    HANDLE events[] = {stop_event_, session_state_event_, nullptr, nullptr};
+    DWORD count = 2;
+    DWORD interval = kIdleSessionPollMs;
     {
       std::lock_guard lock(state_mutex_);
-      interval = GetTickCount64() < fast_poll_until_
-                     ? kActiveSessionPollMs : kIdleSessionPollMs;
+      const auto now = GetTickCount64();
+      if (now < fast_poll_until_) {
+        interval = kActiveSessionPollMs;
+      } else if ((!prelogin_ && !session_helper_status_ok_) ||
+                 (ShouldKeepSecureInputHelperLocked(active_session_id_) &&
+                  !secure_input_helper_running_) ||
+                 (secure_input_helper_running_ && !prelogin_ &&
+                  !GetEffectiveSessionLockedLocked())) {
+        // Retry unavailable helpers and promptly release temporary UAC,
+        // SAS or elevated-window input helpers on the unlocked desktop.
+        interval = kSessionRetryMs;
+      }
+      // Watch established helpers for exit, but don't spin restarting one
+      // that keeps failing during startup.
+      const auto watch = [&](HANDLE process, ULONGLONG started) {
+        if (!process) return;
+        if (now - started < kSessionRetryMs) {
+          interval = (std::min)(interval, kSessionRetryMs);
+        } else {
+          events[count++] = process;
+        }
+      };
+      watch(session_helper_process_handle_, session_helper_started_at_tick_);
+      watch(secure_input_helper_process_handle_,
+            secure_input_helper_started_at_tick_);
     }
-    if (WaitForMultipleObjects(2, events, FALSE, interval) == WAIT_OBJECT_0) break;
+    if (WaitForMultipleObjects(count, events, FALSE, interval) == WAIT_OBJECT_0) break;
   }
 }
 
@@ -2348,6 +2408,7 @@ void CrossDeskServiceHost::RefreshInteractiveState() {
   ReapSessionHelper();
   const auto sample_started = GetTickCount64();
   const auto sample_generation = RefreshSessionState();
+  if (!sample_generation) return;
   EnsureSessionHelper();
   RefreshSessionHelperReportedState();
   bool keep_secure_input_helper = false;
@@ -2356,11 +2417,29 @@ void CrossDeskServiceHost::RefreshInteractiveState() {
   std::string secure_input_interactive_stage;
   std::string secure_input_interactive_desktop;
   {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-    if (sample_generation == session_state_generation_) {
-      last_sample_tick_ = sample_started;
-      sample_ready_.notify_all();
+    std::unique_lock lock(state_mutex_);
+    if (sample_generation != session_state_generation_) return;
+    const DWORD session = active_session_id_;
+    // Reuse a complete, validated sample. Pre-login, older helpers and
+    // failed process queries still need the service's own view.
+    if (session_helper_status_ok_ &&
+        session_helper_report_ui_processes_complete_) {
+      logon_ui_visible_ = session_helper_report_logon_ui_visible_;
+      consent_ui_visible_ = session_helper_report_consent_ui_visible_;
+    } else {
+      lock.unlock();
+      const auto processes = QuerySessionUiProcesses(session);
+      lock.lock();
+      if (sample_generation != session_state_generation_) return;
+      logon_ui_visible_ = processes.logon;
+      consent_ui_visible_ = processes.consent;
     }
+    if (session != WTSGetActiveConsoleSessionId()) return;
+    if (!session_lock_state_known_) {
+      session_locked_ = (logon_ui_visible_ || secure_desktop_active_) && !prelogin_;
+    }
+    last_sample_tick_ = sample_started;
+    sample_ready_.notify_all();
     secure_input_target_session_id = active_session_id_;
     secure_input_interactive_stage = ResolveInteractiveStageLocked();
     secure_input_interactive_desktop =
@@ -2677,14 +2756,14 @@ std::string CrossDeskServiceHost::SendSecureDesktopKeyboardInput(
 }
 
 std::string CrossDeskServiceHost::SendSecureDesktopMouseInput(
-    DWORD client_session_id, int x, int y, int wheel, int flag) {
+    DWORD client_session_id, int x, int y, int wheel, int flag, bool relative) {
   SecureInputTarget target;
   const auto error = ResolveSecureInputTarget(client_session_id, target);
   if (!error.empty()) return error;
 
   return QueryNamedPipeMessage(
       GetCrossDeskSecureInputHelperPipeName(target.session_id),
-      BuildSecureInputHelperMouseCommand(x, y, wheel, flag, target.stage,
+      BuildSecureInputHelperMouseCommand(x, y, wheel, flag, relative, target.stage,
                                          target.desktop),
       1000);
 }
@@ -2700,7 +2779,9 @@ std::string CrossDeskServiceHost::SendSecureDesktopTextInput(
 }
 
 ServiceRegistrationState QueryCrossDeskServiceRegistration(
-    const std::wstring& binary_path, DWORD* error_code, DWORD* start_type) {
+    const std::wstring& binary_path, DWORD* error_code, DWORD* start_type,
+    bool* matches_binary) {
+  if (matches_binary) *matches_binary = false;
   if (error_code) *error_code = ERROR_SUCCESS;
   if (start_type) *start_type = SERVICE_DEMAND_START;
   const auto failed = [error_code](DWORD error) {
@@ -2731,8 +2812,7 @@ ServiceRegistrationState QueryCrossDeskServiceRegistration(
   if (!queried) return failed(query_error);
   if (start_type) *start_type = config->dwStartType;
 
-  if (!config->lpBinaryPathName || binary_path.empty() ||
-      config->dwStartType == SERVICE_DISABLED) {
+  if (!config->lpBinaryPathName || binary_path.empty()) {
     return ServiceRegistrationState::repair_required;
   }
   const DWORD expanded_size =
@@ -2761,8 +2841,10 @@ ServiceRegistrationState QueryCrossDeskServiceRegistration(
                            -1, TRUE) != CSTR_EQUAL) {
     return ServiceRegistrationState::repair_required;
   }
+  if (matches_binary) *matches_binary = true;
   std::error_code error;
-  if (!std::filesystem::is_regular_file(expected, error) ||
+  if (config->dwStartType == SERVICE_DISABLED ||
+      !std::filesystem::is_regular_file(expected, error) ||
       !std::filesystem::is_regular_file(
           expected.parent_path() / L"crossdesk_session_helper.exe", error)) {
     return ServiceRegistrationState::repair_required;
@@ -2770,55 +2852,43 @@ ServiceRegistrationState QueryCrossDeskServiceRegistration(
   return ServiceRegistrationState::current;
 }
 
-bool InstallCrossDeskService(const std::wstring& binary_path) {
-  SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
-  if (manager == nullptr) {
-    LOG_ERROR("OpenSCManagerW failed, error={}", GetLastError());
-    return false;
+namespace {
+
+using ServiceHandle = std::unique_ptr<std::remove_pointer_t<SC_HANDLE>,
+                                      decltype(&CloseServiceHandle)>;
+
+ServiceInstallResult RegisterService(const std::wstring& binary_path, DWORD start_type) {
+  const std::wstring command = L"\"" + binary_path + L"\" --service";
+  // Updating an existing registration does not require permission to create
+  // services. Request only the rights used for configuration, ACL and recovery.
+  constexpr DWORD access = SERVICE_CHANGE_CONFIG | SERVICE_START | READ_CONTROL | WRITE_DAC;
+  ServiceHandle manager(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT),
+                        CloseServiceHandle);
+  if (!manager) return {GetLastError(), "OpenSCManagerW"};
+
+  ServiceHandle service(OpenServiceW(manager.get(), kCrossDeskServiceName, access),
+                        CloseServiceHandle);
+  if (!service) {
+    const DWORD error = GetLastError();
+    if (error != ERROR_SERVICE_DOES_NOT_EXIST) return {error, "OpenServiceW"};
+
+    ServiceHandle creator(OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE),
+                          CloseServiceHandle);
+    if (!creator) return {GetLastError(), "OpenSCManagerW (create)"};
+    service.reset(CreateServiceW(
+        creator.get(), kCrossDeskServiceName, kCrossDeskServiceDisplayName,
+        access, SERVICE_WIN32_OWN_PROCESS, start_type, SERVICE_ERROR_NORMAL,
+        command.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr));
+    if (!service) return {GetLastError(), "CreateServiceW"};
+  } else if (!ChangeServiceConfigW(service.get(), SERVICE_NO_CHANGE, start_type,
+                                   SERVICE_NO_CHANGE, command.c_str(),
+                                   nullptr, nullptr, nullptr, nullptr, nullptr,
+                                   kCrossDeskServiceDisplayName)) {
+    return {GetLastError(), "ChangeServiceConfigW"};
   }
 
-  std::wstring service_command = L"\"" + binary_path + L"\" --service";
-  const DWORD start_type =
-      IsUnattendedEnabled() ? SERVICE_AUTO_START : SERVICE_DEMAND_START;
-  SC_HANDLE service = CreateServiceW(
-      manager, kCrossDeskServiceName, kCrossDeskServiceDisplayName,
-      SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS, start_type,
-      SERVICE_ERROR_NORMAL, service_command.c_str(), nullptr, nullptr, nullptr,
-      nullptr, nullptr);
-
-  if (service == nullptr) {
-    DWORD error = GetLastError();
-    if (error != ERROR_SERVICE_EXISTS) {
-      LOG_ERROR("CreateServiceW failed, error={}", error);
-      CloseServiceHandle(manager);
-      return false;
-    }
-
-    service = OpenServiceW(manager, kCrossDeskServiceName,
-                           SERVICE_CHANGE_CONFIG | SERVICE_QUERY_STATUS |
-                               SERVICE_START | READ_CONTROL | WRITE_DAC);
-    if (service == nullptr) {
-      LOG_ERROR("OpenServiceW failed, error={}", GetLastError());
-      CloseServiceHandle(manager);
-      return false;
-    }
-
-    if (!ChangeServiceConfigW(service, SERVICE_NO_CHANGE, start_type,
-                              SERVICE_NO_CHANGE, service_command.c_str(),
-                              nullptr, nullptr, nullptr, nullptr, nullptr,
-                              kCrossDeskServiceDisplayName)) {
-      LOG_ERROR("ChangeServiceConfigW failed, error={}", GetLastError());
-      CloseServiceHandle(service);
-      CloseServiceHandle(manager);
-      return false;
-    }
-  }
-
-  if (!GrantCrossDeskServiceStartAccessToAuthenticatedUsers(service)) {
-    CloseServiceHandle(service);
-    CloseServiceHandle(manager);
-    return false;
-  }
+  const auto grant = GrantCrossDeskServiceStartAccessToAuthenticatedUsers(service.get());
+  if (grant.error) return grant;
 
   SC_ACTION actions[] = {{SC_ACTION_RESTART, 5000},
                          {SC_ACTION_RESTART, 15000},
@@ -2827,61 +2897,122 @@ bool InstallCrossDeskService(const std::wstring& binary_path) {
   recovery.dwResetPeriod = 86400;
   recovery.cActions = static_cast<DWORD>(sizeof(actions) / sizeof(actions[0]));
   recovery.lpsaActions = actions;
-  if (!ChangeServiceConfig2W(service, SERVICE_CONFIG_FAILURE_ACTIONS,
-                             &recovery)) {
-    LOG_ERROR("Could not configure service recovery, error={}", GetLastError());
-    CloseServiceHandle(service);
-    CloseServiceHandle(manager);
-    return false;
+  if (!ChangeServiceConfig2W(service.get(), SERVICE_CONFIG_FAILURE_ACTIONS, &recovery)) {
+    return {GetLastError(), "ChangeServiceConfig2W (recovery)"};
+  }
+  return {};
+}
+
+ServiceInstallResult InstallFromCommand(const std::wstring& binary_path) {
+  if (binary_path.empty()) return {ERROR_PATH_NOT_FOUND, "Locate service executable"};
+  const std::filesystem::path service(binary_path);
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(service, ec))
+    return {ec ? static_cast<DWORD>(ec.value()) : ERROR_FILE_NOT_FOUND, "Check service executable"};
+  if (!std::filesystem::is_regular_file(service.parent_path() / L"crossdesk_session_helper.exe", ec))
+    return {ec ? static_cast<DWORD>(ec.value()) : ERROR_FILE_NOT_FOUND, "Check session helper"};
+
+  // Wait out a concurrent CLI or the final handles of a previous uninstall.
+  // Each SCM attempt releases all handles before sleeping.
+  const auto deadline = GetTickCount64() + 5000;
+  platform::SingleInstanceGuard guard;
+  std::string reason;
+  for (;;) {
+    const auto state = guard.TryAcquire(platform::InstanceRole::kServiceCli, reason);
+    if (state == platform::InstanceResult::kAcquired) break;
+    if (state == platform::InstanceResult::kError) return {ERROR_GEN_FAILURE, reason};
+    if (GetTickCount64() >= deadline) return {ERROR_BUSY, "Acquire service command lock"};
+    Sleep(100);
   }
 
-  CloseServiceHandle(service);
-  CloseServiceHandle(manager);
-  return true;
+  const DWORD start_type = IsUnattendedEnabled() ? SERVICE_AUTO_START : SERVICE_DEMAND_START;
+  for (;;) {
+    const auto result = RegisterService(binary_path, start_type);
+    if ((result.error != ERROR_SERVICE_MARKED_FOR_DELETE &&
+         result.error != ERROR_SERVICE_DATABASE_LOCKED &&
+         result.error != ERROR_SERVICE_EXISTS) || GetTickCount64() >= deadline) {
+      return result;
+    }
+    Sleep(200);
+  }
+}
+
+}  // namespace
+
+int RunServiceInstallCommand(const std::wstring& binary_path) {
+  // The installer captures console output even when the user log is unwritable.
+  std::shared_ptr<spdlog::logger> logger;
+  try {
+    PathManager paths("CrossDesk");
+    InitLogger(paths.GetLogPath(), "crossdesk-service-cli");
+    logger = get_logger();
+    logger->info("Registering CrossDesk service");
+  } catch (const std::exception& error) {
+    std::cerr << "Cannot open service command log: " << error.what() << '\n';
+  }
+
+  const auto result = InstallFromCommand(binary_path);
+  if (result.error) {
+    if (logger) logger->error("{} failed, error={}", result.step, result.error);
+    else std::cerr << result.step << " failed, error=" << result.error << '\n';
+  } else {
+    if (logger) logger->info("CrossDesk service registered");
+    std::cout << "install ok\n";
+  }
+  return static_cast<int>(result.error);
+}
+
+int RunServicePurgeCommand(bool include_app_data) {
+  // Never open a log sink in the directories being removed.
+  platform::SingleInstanceGuard command, gui;
+  const auto service = platform::SiblingExecutablePath(L"crossdesk_service.exe");
+  std::string error;
+  if (command.TryAcquire(platform::InstanceRole::kServiceCli, error) !=
+          platform::InstanceResult::kAcquired ||
+      gui.TryAcquire(platform::InstanceRole::kClient, error) !=
+          platform::InstanceResult::kAcquired ||
+      SharedHostIdentity::GuiPresent() ||
+      QueryCrossDeskServiceRegistration(service.wstring()) !=
+          ServiceRegistrationState::not_installed) {
+    std::cerr << "Close CrossDesk and remove its service before deleting the machine profile.\n";
+    return 1;
+  }
+  const auto result = include_app_data
+      ? RemoveUninstallData()
+      : unattended_detail::RemovePrivateDirectory(UnattendedDataPath());
+  if (result) std::cerr << "Could not delete CrossDesk data (Win32 " << result << ").\n";
+  return static_cast<int>(result);
+}
+
+bool InstallCrossDeskService(const std::wstring& binary_path) {
+  return InstallCrossDeskService(binary_path, IsUnattendedEnabled() ? SERVICE_AUTO_START
+                                                                  : SERVICE_DEMAND_START);
+}
+
+bool InstallCrossDeskService(const std::wstring& binary_path, DWORD start_type) {
+  const auto result = RegisterService(binary_path, start_type);
+  if (result.error) LOG_ERROR("{} failed, error={}", result.step, result.error);
+  return result.error == ERROR_SUCCESS;
 }
 
 bool SetCrossDeskServiceAutoStart(bool enabled) {
+  return SetCrossDeskServiceStartType(enabled ? SERVICE_AUTO_START : SERVICE_DEMAND_START);
+}
+
+bool SetCrossDeskServiceStartType(DWORD start_type) {
   SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
   if (!manager) return false;
   SC_HANDLE service =
       OpenServiceW(manager, kCrossDeskServiceName, SERVICE_CHANGE_CONFIG);
   const DWORD open_error = service ? ERROR_SUCCESS : GetLastError();
   CloseServiceHandle(manager);
-  if (!service) return !enabled && open_error == ERROR_SERVICE_DOES_NOT_EXIST;
+  if (!service) return start_type == SERVICE_DEMAND_START && open_error == ERROR_SERVICE_DOES_NOT_EXIST;
   const bool changed =
-      ChangeServiceConfigW(service, SERVICE_NO_CHANGE,
-                           enabled ? SERVICE_AUTO_START : SERVICE_DEMAND_START,
+      ChangeServiceConfigW(service, SERVICE_NO_CHANGE, start_type,
                            SERVICE_NO_CHANGE, nullptr, nullptr, nullptr,
                            nullptr, nullptr, nullptr, nullptr) != FALSE;
   CloseServiceHandle(service);
   return changed;
-}
-
-bool IsCrossDeskServiceInstalled() {
-  SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-  if (manager == nullptr) {
-    LOG_ERROR("OpenSCManagerW failed, error={}", GetLastError());
-    return false;
-  }
-
-  SC_HANDLE service =
-      OpenServiceW(manager, kCrossDeskServiceName, SERVICE_QUERY_STATUS);
-  if (service == nullptr) {
-    DWORD error = GetLastError();
-    CloseServiceHandle(manager);
-    if (error == ERROR_SERVICE_DOES_NOT_EXIST) {
-      return false;
-    }
-    if (error == ERROR_ACCESS_DENIED) {
-      return true;
-    }
-    LOG_ERROR("OpenServiceW failed, error={}", error);
-    return false;
-  }
-
-  CloseServiceHandle(service);
-  CloseServiceHandle(manager);
-  return true;
 }
 
 bool RepairCrossDeskService(const std::wstring& binary_path) {
@@ -2893,25 +3024,26 @@ bool RepairCrossDeskService(const std::wstring& binary_path) {
     LOG_ERROR("Service repair failed: service binaries missing");
     return false;
   }
-  // Updating ImagePath does not replace an already running process. Keep the
-  // existing service identity and unattended profile, then restart it so the
-  // service and its helpers all come from the current directory.
-  if (!InstallCrossDeskService(binary_path) || !StopCrossDeskService() ||
-      !StartCrossDeskService()) {
-    return false;
-  }
+  // If the old process cannot stop, leave its path registered so the next
+  // launch can still detect and retry the relocation.
+  return StopCrossDeskService() && InstallCrossDeskService(binary_path) &&
+         StartAndWaitForCrossDeskService() &&
+         QueryCrossDeskServiceRegistration(binary_path) == ServiceRegistrationState::current;
+}
+
+bool StartAndWaitForCrossDeskService() {
+  if (!StartCrossDeskService()) return false;
   const ULONGLONG deadline = GetTickCount64() + 10000;
   while (GetTickCount64() < deadline) {
     const auto response = Json::parse(QueryCrossDeskService("ping", 500),
                                       nullptr, false);
     if (response.is_object() && response.value("ok", false) &&
         response.value("reply", std::string{}) == "pong") {
-      return QueryCrossDeskServiceRegistration(binary_path) ==
-             ServiceRegistrationState::current;
+      return true;
     }
     Sleep(100);
   }
-  LOG_ERROR("Service repair failed: service did not become ready");
+  LOG_ERROR("Windows service did not become ready");
   return false;
 }
 
@@ -2983,8 +3115,8 @@ bool StopCrossDeskService(DWORD timeout_ms) {
     }
   }
 
-  DWORD deadline = GetTickCount() + timeout_ms;
-  while (GetTickCount() < deadline) {
+  const auto deadline = GetTickCount64() + timeout_ms;
+  while (GetTickCount64() < deadline) {
     if (!QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO,
                               reinterpret_cast<LPBYTE>(&status), sizeof(status),
                               &bytes_needed)) {
@@ -3087,9 +3219,9 @@ std::string SendCrossDeskSecureDesktopKeyInput(int key_code, bool is_down,
 }
 
 std::string SendCrossDeskSecureDesktopMouseInput(int x, int y, int wheel,
-                                                 int flag, DWORD timeout_ms) {
+                                                 int flag, bool relative, DWORD timeout_ms) {
   return QueryDesktopInput(
-      BuildSecureDesktopMouseIpcCommand(x, y, wheel, flag), timeout_ms);
+      BuildSecureDesktopMouseIpcCommand(x, y, wheel, flag, relative), timeout_ms);
 }
 
 std::string SendCrossDeskSecureDesktopTextInput(const std::string& text,

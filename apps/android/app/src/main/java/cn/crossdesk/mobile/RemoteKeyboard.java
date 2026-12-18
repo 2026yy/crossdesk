@@ -33,6 +33,7 @@ final class RemoteKeyboard extends LinearLayout {
     private final Set<Integer> modifiers=new LinkedHashSet<>();
     private final SparseIntArray heights=new SparseIntArray();
     private boolean opened,computer,functions,imeVisible,measuring,switching,targetComputer;
+    private boolean imeDismissed;
     private int imeHeight,navigationBottom,layoutWidth,layoutHeight,revision,lastInsetsHeight=-1,lastInsetsKey;
     private CancellationSignal transition;
     private final Map<String,TextView> keyViews=new HashMap<>();
@@ -70,7 +71,7 @@ final class RemoteKeyboard extends LinearLayout {
         keys=ui.column();keys.setPadding(ui.dp(3),ui.dp(4),ui.dp(3),ui.dp(4));addView(keys,new LayoutParams(-1,0,1));
         render();
     }
-    private boolean dark(){return (getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;}
+    private boolean dark(){return ui.dark;}
     private int foreground(){return dark()?Color.WHITE:0xFF202124;}
     private TextView button(String label,Runnable action){
         TextView view=ui.action(label,foreground(),action);view.setTypeface(android.graphics.Typeface.DEFAULT);
@@ -80,7 +81,13 @@ final class RemoteKeyboard extends LinearLayout {
     private void feedback(View view){view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);}
     boolean isOpen(){return opened;}
     boolean isComputer(){return computer;}
-    void setPlatform(String value){hostPlatform=RemoteShortcuts.platform(value);shortcutPanel.platform(hostPlatform);if(opened)render();}
+    void setPlatform(String value) {
+        String platform = RemoteShortcuts.platform(value);
+        if (hostPlatform.equals(platform)) return;
+        hostPlatform = platform;
+        shortcutPanel.platform(platform);
+        if (opened) render();
+    }
     int bottomInset(){return opened&&!computer?imeHeight:0;}
     private int sizeKey(){Configuration c=getResources().getConfiguration();return c.screenWidthDp*10000+c.screenHeightDp;}
     private int keyAreaHeight(){
@@ -93,10 +100,16 @@ final class RemoteKeyboard extends LinearLayout {
     void toggle(){if(opened)close();else open();}
     void open(){
         opened=true;computer=shortcuts=false;modifiers.clear();setVisibility(VISIBLE);render();changed.run();
-        post(()->{if(opened&&!computer)changeIme(true,false,false);});
+        int token=revision;
+        post(()->{if(opened&&!computer&&token==revision)changeIme(true,false,false);});
     }
     boolean close(){
-        stopRepeat();shortcutPanel.close();if(!opened)return false;opened=false;measuring=switching=false;cancelTransition();modifiers.clear();editor.stop();
+        stopRepeat();shortcutPanel.close();if(!opened)return false;
+        opened=false;measuring=switching=false;
+        // A late hide belongs to this opening until the next editor sees a visible IME.
+        imeVisible=imeDismissed=false;
+        imeHeight=0;lastInsetsHeight=-1;
+        cancelTransition();modifiers.clear();editor.stop();
         getContext().getSystemService(InputMethodManager.class).hideSoftInputFromWindow(getWindowToken(),0);
         setVisibility(GONE);changed.run();return true;
     }
@@ -105,7 +118,7 @@ final class RemoteKeyboard extends LinearLayout {
     private void switchKeyboard(){
         if(!opened||switching)return;
         if(!computer&&!prepareShortcut())return;
-        stopRepeat();targetComputer=!computer;switching=true;modifiers.clear();
+        stopRepeat();targetComputer=!computer;switching=true;imeDismissed=false;modifiers.clear();
         if(targetComputer){
             editor.pause();computer=true;render();changed.run();
         }else editor.start();
@@ -141,18 +154,32 @@ final class RemoteKeyboard extends LinearLayout {
         changed.run();
     }
     void updateInsets(int height,boolean visible,int navigation){
+        if(!opened){navigationBottom=navigation;return;}
         int key=sizeKey();
         if(lastInsetsHeight==height&&lastInsetsKey==key&&imeVisible==visible&&navigationBottom==navigation)return;
         lastInsetsHeight=height;lastInsetsKey=key;
-        navigationBottom=navigation;imeHeight=Build.VERSION.SDK_INT>=30?Math.max(0,height):0;
+        navigationBottom=navigation;imeHeight=Build.VERSION.SDK_INT>=30&&visible?Math.max(0,height):0;
         boolean wasVisible=imeVisible;imeVisible=visible;
         if(visible&&height>ui.dp(80)){
             heights.put(sizeKey(),height);
             if(measuring){measuring=false;post(()->{if(opened&&computer)changeIme(false,true,false);});}
         }
-        if(switching&&visible!=targetComputer&&(!visible||height>ui.dp(80)))finishSwitch();
-        if(opened&&!computer&&!switching&&wasVisible&&!visible&&transition==null){close();return;}
-        if(opened){renderKeysIfNeeded(getMeasuredWidth());changed.run();}
+        // A floating IME can be visible without occupying a bottom inset.
+        if(switching&&visible!=targetComputer)finishSwitch();
+        if(visible)imeDismissed=false;
+        else if(wasVisible&&!computer&&!switching)imeDismissed=true;
+        if(finishSystemImeDismissal())return;
+        renderKeysIfNeeded(getMeasuredWidth());changed.run();
+    }
+    private boolean finishSystemImeDismissal(){
+        // A hidden inset may arrive before the app's controlled animation callback.
+        // Keep it pending so a duplicate inset or cancelled show cannot lose the dismissal.
+        return imeDismissed&&transition==null&&close();
+    }
+    private boolean finishImeTransition(int token){
+        if(token!=revision)return false;
+        transition=null;
+        return !finishSystemImeDismissal()&&opened;
     }
     private void cancelTransition(){revision++;if(transition!=null){CancellationSignal old=transition;transition=null;old.cancel();}}
     private void changeIme(boolean show,boolean immediate,boolean measureOnly){
@@ -165,7 +192,7 @@ final class RemoteKeyboard extends LinearLayout {
             int token=revision;transition=new CancellationSignal();
             getWindowInsetsController().controlWindowInsetsAnimation(WindowInsets.Type.ime(),0,null,transition,new WindowInsetsAnimationControlListener(){
                 public void onReady(WindowInsetsAnimationController controller,int types){
-                    if(token!=revision||!opened){controller.finish(false);return;}
+                    if(token!=revision||!opened||imeDismissed){controller.finish(false);return;}
                     int height=controller.getShownStateInsets().bottom-navigationBottom;
                     if(height>ui.dp(80)){
                         heights.put(sizeKey(),height);measuring=false;
@@ -178,10 +205,9 @@ final class RemoteKeyboard extends LinearLayout {
                     }else controller.finish(show);
                     renderKeysIfNeeded(getMeasuredWidth());changed.run();
                 }
-                public void onFinished(WindowInsetsAnimationController controller){if(token==revision)transition=null;}
+                public void onFinished(WindowInsetsAnimationController controller){finishImeTransition(token);}
                 public void onCancelled(WindowInsetsAnimationController controller){
-                    if(token!=revision)return;transition=null;
-                    if(opened)normalIme(show||measureOnly);
+                    if(finishImeTransition(token))normalIme(show||measureOnly);
                 }
             });
         }else normalIme(show||measureOnly);
@@ -219,7 +245,9 @@ final class RemoteKeyboard extends LinearLayout {
         // The same bottom two rows keep their geometry on both pages.
         int rowHeight=Math.max(1,(height-ui.dp(8))/5);
         keys.addView(keyRow(functions?new String[]{"⇧","←","↓","↑","→","PgUp","PgDn","⌫"}:new String[]{"⇧","z","x","c","v","b","n","m","⌫"}),new LayoutParams(-1,rowHeight));
-        keys.addView(keyRow(new String[]{"Ctrl","Win","Alt","空格","Enter"}),new LayoutParams(-1,rowHeight));
+        keys.addView(keyRow(hostPlatform.equals("windows")
+                ? new String[]{"Ctrl","Start","Win","Alt","空格","Enter"}
+                : new String[]{"Ctrl","Win","Alt","空格","Enter"}),new LayoutParams(-1,rowHeight));
     }
     private LinearLayout keyRow(String[] values){
         LinearLayout line=ui.row();line.setGravity(Gravity.CENTER);
@@ -247,7 +275,9 @@ final class RemoteKeyboard extends LinearLayout {
     }
     private void updateKeyFace(String value,TextView key){
         String shown=modifiers.contains(16)&&value.length()==1?shifted(value):value;
-        if(value.equals("Win"))shown=RemoteShortcuts.modifierName(91,hostPlatform);else if(value.equals("Alt"))shown=RemoteShortcuts.modifierName(18,hostPlatform);
+        if(value.equals("Start"))shown="Win";
+        else if(value.equals("Win"))shown=hostPlatform.equals("windows")?"Win+":RemoteShortcuts.modifierName(91,hostPlatform);
+        else if(value.equals("Alt"))shown=RemoteShortcuts.modifierName(18,hostPlatform);
         key.setText(L10n.tr(shown));
         key.setSelected(modifiers.contains(modifier(value)));
     }
@@ -261,9 +291,17 @@ final class RemoteKeyboard extends LinearLayout {
         return index>=0?shifted.substring(index,index+1):value.toUpperCase(java.util.Locale.ROOT);
     }
     private void key(String value){
+        if(value.equals("Start")){clearKeyModifiers();actions.key(91);return;}
         int modifier=modifier(value);if(modifier!=0){if(!modifiers.add(modifier))modifiers.remove(modifier);keyViews.forEach(this::updateKeyFace);return;}
         int code=keyCode(value);
-        actions.chord(code,modifiers.stream().mapToInt(Integer::intValue).toArray());
+        boolean shift = modifiers.contains(16);
+        if (value.length() == 1 && KeyMap.ascii(value.charAt(0)) != 0
+                && (modifiers.isEmpty() || shift && modifiers.size() == 1)
+                && actions.layoutTextEnabled()) {
+            actions.text(shift ? shifted(value) : value);
+        } else {
+            actions.chord(code,modifiers.stream().mapToInt(Integer::intValue).toArray());
+        }
         clearKeyModifiers();
     }
     private static int keyCode(String value){
@@ -271,6 +309,7 @@ final class RemoteKeyboard extends LinearLayout {
     }
     @android.annotation.SuppressLint("ClickableViewAccessibility") // The click listener handles accessibility and keyboard activation.
     private void repeatable(TextView key,int code){
+        int slop = ViewConfiguration.get(key.getContext()).getScaledTouchSlop();
         key.setOnTouchListener((v,event)->{
             switch(event.getActionMasked()){
                 case MotionEvent.ACTION_DOWN:
@@ -289,8 +328,8 @@ final class RemoteKeyboard extends LinearLayout {
                 case MotionEvent.ACTION_MOVE:
                     if(repeatView!=key)break;
                     int index=event.findPointerIndex(repeatPointer);
-                    if(index<0||event.getX(index)<0||event.getX(index)>=key.getWidth()
-                            ||event.getY(index)<0||event.getY(index)>=key.getHeight())stopRepeat();
+                    if (index < 0 || event.getX(index) < -slop || event.getX(index) >= key.getWidth() + slop
+                            || event.getY(index) < -slop || event.getY(index) >= key.getHeight() + slop) stopRepeat();
                     break;
                 case MotionEvent.ACTION_POINTER_UP:
                     if(event.getPointerId(event.getActionIndex())!=repeatPointer)break;

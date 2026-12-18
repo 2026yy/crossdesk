@@ -19,7 +19,9 @@ import urllib.request
 DOWNLOAD_BASE = "https://downloads.crossdesk.cn/"
 ARTIFACTS = {
     "windows-x64": ("win-x64", "exe"),
+    "windows-x86": ("win-x86", "exe"),
     "windows-x64-portable": ("win-x64-portable", "zip"),
+    "windows-x86-portable": ("win-x86-portable", "zip"),
     "macos-x64": ("macos-x64", "pkg"),
     "macos-arm64": ("macos-arm64", "pkg"),
     "linux-amd64": ("linux-amd64", "deb"),
@@ -222,7 +224,7 @@ def main():
     parser.add_argument("--release-json", type=Path)
     args = parser.parse_args()
     if args.release_json:
-        release = json.loads(args.release_json.read_text())
+        release = json.loads(args.release_json.read_text(encoding="utf-8"))
         tag = release["tagName"]
         name = release.get("name") or tag
         notes = release.get("body") or ""
@@ -230,19 +232,19 @@ def main():
     else:
         if not args.tag or not args.name or not args.notes:
             parser.error("Supply --release-json or --tag, --name and --notes")
-        tag, name, notes = args.tag, args.name, args.notes.read_text()
+        tag, name, notes = args.tag, args.name, args.notes.read_text(encoding="utf-8")
         published_date = None
-    current_text = args.current.read_text()
+    current_text = args.current.read_text(encoding="utf-8")
     current = json.loads(current_text)
     downloads = artifact_downloads(args.artifacts)
     result = merge_release(current, tag, name, notes, downloads, published_date)
     if args.verify_downloads:
         verify_downloads(downloads)
     if result == current:
-        args.output.write_text(current_text)
+        args.output.write_text(current_text, encoding="utf-8")
         print(f"No changes to version.json for {tag}")
     else:
-        args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+        args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"Updated version.json for {tag}")
 
 

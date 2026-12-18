@@ -8,9 +8,8 @@
 extern unsigned char fa_solid_900_ttf[];
 extern unsigned int fa_solid_900_ttf_len;
 #include "ui/model_update.h"
+#include "ui/ui_theme.h"
 #include "localization.h"
-#include "application/window_geometry.h"
-#include "application/window_presentation.h"
 #if defined(__APPLE__)
 #include "platform/window_drag.h"
 #elif defined(_WIN32)
@@ -18,8 +17,7 @@ extern unsigned int fa_solid_900_ttf_len;
 #define NOMINMAX
 #endif
 #include <windows.h>
-#else
-#include <SDL3/SDL.h>
+#include "platform/windows/gui/stream_titlebar.h"
 #endif
 
 namespace crossdesk {
@@ -177,11 +175,16 @@ FileBrowserWindow::FileBrowserWindow(FileTransferManager& transfers, std::string
   });
   window_->on_cancel_drag([this] { CancelDrag(); });
   window_->on_transfer([this](bool download) { Transfer(download); });
+  window_->on_toggle_task([this](int row) {
+    const auto id = static_cast<uint32_t>(row);
+    if (!expanded_tasks_.erase(id)) expanded_tasks_.insert(id);
+    next_sync_ = {};
+  });
   window_->on_cancel_task([this](int id) { transfers_.CancelBrowserTransfer(remote_, static_cast<uint32_t>(id)); });
   window_->on_clear_finished([this] {
     using Status = FileTransferManager::FileTransferState::FileTransferStatus;
     for (const auto& [id, task] : history_)
-      if (task.status == Status::Completed || task.status == Status::Failed || task.status == Status::Cancelled)
+      if (!task.parent_id && (task.status == Status::Completed || task.status == Status::Failed || task.status == Status::Cancelled))
         dismissed_.insert(id);
     next_sync_ = {};
   });
@@ -193,6 +196,13 @@ FileBrowserWindow::FileBrowserWindow(FileTransferManager& transfers, std::string
   Navigate(false, transfers_.BrowserLocalPath());
   Navigate(true, transfers_.BrowserRemotePath(remote_));
 }
+void FileBrowserWindow::SetTheme(ThemePreference preference) {
+  ui_theme::Apply(window_, preference);
+#if defined(_WIN32)
+  ConfigureWindowsNativeTitlebar(window_);
+#endif
+}
+
 void FileBrowserWindow::SetPeerName(const std::string& name) {
   const auto text = S(name.empty() ? Tr("远端设备", "Remote device") : name);
   if (window_->get_peer_name() != text) window_->set_peer_name(text);
@@ -210,52 +220,11 @@ bool FileBrowserWindow::PresentsResult(uint32_t id,
       (status != Status::Completed && status != Status::Failed && status != Status::Cancelled))
     return false;
   const auto task = history_.find(id);
-  return task != history_.end() && !task->second.receiving && task->second.status == status &&
+  return task != history_.end() && task->second.status == status &&
       (window_->get_tasks_expanded() || dismissed_.count(id));
 }
-bool FileBrowserWindow::CenterOnScreen() {
-  auto& window = window_->window();
-  if (window.is_fullscreen() || window.is_maximized()) return true;
-#if defined(__APPLE__)
-  return CenterNativeWindowOnScreen(window.appkit_view());
-#elif defined(_WIN32)
-  const HWND hwnd = window.win32_hwnd();
-  if (!hwnd) return false;
-  MONITORINFO monitor{sizeof(MONITORINFO)};
-  RECT frame{};
-  if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor) ||
-      !GetWindowRect(hwnd, &frame)) return false;
-  const auto& bounds = monitor.rcWork;
-  const auto target = window_geometry::CenteredPosition(
-      {static_cast<int>(bounds.left), static_cast<int>(bounds.top),
-       static_cast<int>(bounds.right - bounds.left),
-       static_cast<int>(bounds.bottom - bounds.top)},
-      {static_cast<int>(frame.right - frame.left),
-       static_cast<int>(frame.bottom - frame.top)});
-  return SetWindowPos(hwnd, nullptr, target.x, target.y, 0, 0,
-      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) != 0;
-#else
-#if defined(__linux__) && !defined(__OHOS__)
-  // Native Wayland placement belongs to the compositor.
-  if (window.wayland_surface()) return true;
-#endif
-  const auto position = window.position();
-  const auto size = window.size();
-  if (!size.width || !size.height) return false;
-  const SDL_Point center{position.x + static_cast<int>(size.width / 2),
-                         position.y + static_cast<int>(size.height / 2)};
-  SDL_DisplayID display = SDL_GetDisplayForPoint(&center);
-  if (!display) display = SDL_GetPrimaryDisplay();
-  SDL_Rect bounds{};
-  if (!display || !SDL_GetDisplayUsableBounds(display, &bounds)) return false;
-  const auto target = window_geometry::CenteredPosition(
-      {bounds.x, bounds.y, bounds.w, bounds.h},
-      {static_cast<int>(size.width), static_cast<int>(size.height)});
-  window.set_position(slint::PhysicalPosition({target.x, target.y}));
-  return true;
-#endif
-}
-void FileBrowserWindow::Show() {
+void FileBrowserWindow::Show(bool expand_tasks) {
+  if (expand_tasks) window_->set_tasks_expanded(true);
   if (!Tick()) return;
   if (Visible()) {
     window_->window().set_minimized(false);
@@ -268,9 +237,20 @@ void FileBrowserWindow::Show() {
 void FileBrowserWindow::ShowWhenReady() {
   if (!show_pending_ || !NativeWindowReady(window_->window())) return;
 #if defined(__APPLE__)
-  if (!ConfigureWhiteWindowChrome(window_->window().appkit_view())) return;
+  if (!ConfigureOpaqueWindowChrome(window_->window().appkit_view())) return;
+#elif defined(_WIN32)
+  ConfigureWindowsNativeTitlebar(window_);
 #endif
-  if (!CenterOnScreen()) return;
+  auto& window = window_->window();
+  if (!window.is_fullscreen() && !window.is_maximized()) {
+    const auto display = window_work_area::DisplayOf(window);
+    if (const auto area = window_work_area::Query(display, window.scale_factor())) {
+      auto size = window_work_area::CurrentSize(window);
+      if (size.width <= 0 || size.height <= 0) size = {900, 620};
+      fit_.Remember(display, *area);
+      fit_.Fit(window_, *area, size, &window);
+    }
+  }
   show_pending_ = false;
   window_->show();
 }
@@ -460,7 +440,9 @@ void FileBrowserWindow::CancelDrag() {
 bool FileBrowserWindow::QueueTransfer(bool download, const std::vector<std::string>& paths,
                                       const std::string& destination) {
   if (paths.empty() || !TransferReady() || !SessionConnected()) return false;
-  transfers_.browser().Copy(remote_, paths, destination, download);
+  if (!transfers_.Copy(remote_, paths, destination, download)) return false;
+  next_sync_ = {};
+  window_->set_tasks_expanded(true);
   Notice(Tr("正在准备传输 → ", "Preparing transfer → ") + destination, false);
   panes_[download].selected.clear(); UpdatePane(download);
   return true;
@@ -482,6 +464,8 @@ std::string FileBrowserWindow::Error(const std::string& code) const {
   if (code == "pagination_unsupported") return Tr("远端版本无法完整读取此目录，请更新远端后重试。", "Update the remote app to load every item in this folder.");
   if (code == "invalid_listing" || code == "listing_expired") return Tr("目录列表未能完整加载，请刷新重试。", "The folder listing could not be fully loaded. Refresh to retry.");
   if (code == "directory_not_writable") return Tr("目标目录不可写，请选择其他目录。", "Cannot write to the destination. Choose another folder.");
+  if (code == "incompatible_directory_name") return Tr("Windows 文件夹名不能包含反斜杠，请先重命名再发送。", "Windows folder names cannot contain a backslash. Rename the folder and retry.");
+  if (code == "unknown_directory_separator") return Tr("无法识别发送端的目录分隔符，请更新发送端后重试。", "Cannot identify the sender's folder separator. Update the sender and retry.");
   if (code == "symbolic_link") return Tr("所选内容包含符号链接，请选择实际文件或目录。", "Selection contains a symbolic link. Select the original files or folders.");
   if (code == "too_many_files") return Tr("单次最多传输 4096 个文件与目录，请分批选择。", "Select at most 4096 files and folders per transfer.");
   if (code == "file_unreadable") return Tr("文件无法读取，可能已移动或无访问权限。", "Cannot read a file. It may have moved or access was denied.");
@@ -489,8 +473,80 @@ std::string FileBrowserWindow::Error(const std::string& code) const {
   if (code == "already_finished") return Tr("任务已结束，无需取消。", "This transfer has already finished.");
   return Tr("操作失败，请检查所选路径与文件权限后重试。", "Operation failed. Check the paths and file permissions, then retry.");
 }
-bool FileBrowserWindow::Tick() {
+ui::BrowserTask FileBrowserWindow::TaskRow(const FileInfo& task) const {
   using Status = FileTransferManager::FileTransferState::FileTransferStatus;
+  ui::BrowserTask row{};
+  row.id = static_cast<int>(task.file_id); row.name = S(task.file_name); row.receiving = task.receiving;
+  row.size = S(Size(task.file_size));
+  row.active = task.status == Status::Queued || task.status == Status::Sending || task.status == Status::Receiving || task.status == Status::Cancelling;
+  row.failed = task.status == Status::Failed;
+  row.can_cancel = !task.batch && (task.status == Status::Queued || task.status == Status::Sending || task.status == Status::Receiving);
+  row.progress = task.status == Status::Completed ? 1.f : task.file_size ? std::clamp(float(task.sent_bytes) / task.file_size, 0.f, 1.f) : 0.f;
+  const auto detail = Tr("已传输 ", "Transferred ") + Size(task.sent_bytes) +
+      (task.rate_bps ? "  ·  " + Size(task.rate_bps / 8) + "/s" : "");
+  row.detail = S(detail);
+  switch (task.status) {
+    case Status::Queued: row.status = S(Tr("排队中", "Queued")); break;
+    case Status::Sending: row.status = S(Tr("发送中 ", "Sending ") + std::to_string(int(row.progress * 100)) + "%"); break;
+    case Status::Receiving: row.status = S(Tr("接收中 ", "Receiving ") + std::to_string(int(row.progress * 100)) + "%"); break;
+    case Status::Completed: row.status = S(Tr("已完成", "Completed")); break;
+    case Status::Failed: row.status = S(Tr("失败 · 请重试", "Failed · Retry")); break;
+    case Status::Cancelling: row.status = S(Tr("正在取消", "Cancelling")); break;
+    case Status::Cancelled: row.status = S(Tr("已取消", "Cancelled")); break;
+  }
+  if (task.batch) {
+    const auto& batch = *task.batch;
+    row.group = true;
+    row.expanded = expanded_tasks_.count(task.file_id);
+    std::string counts = std::to_string(batch.completed) + " / " +
+        std::to_string(batch.files) + Tr(" 个文件", " files");
+    if (batch.failed) counts += " · " + std::to_string(batch.failed) + Tr(" 个失败", " failed");
+    if (batch.cancelled) counts += " · " + std::to_string(batch.cancelled) + Tr(" 个已取消", " cancelled");
+    row.detail = S(counts + " · " + Size(task.sent_bytes) + " / " + Size(task.file_size));
+    if (!batch.error.empty()) row.detail = S(std::string(row.detail) + " · " + Error(batch.error));
+    if (task.status == Status::Queued) row.status = S(Tr("正在准备", "Preparing"));
+  }
+  row.child = task.parent_id != 0;
+  return row;
+}
+
+void FileBrowserWindow::UpdateTasks(std::chrono::steady_clock::time_point now) {
+  using Status = FileTransferManager::FileTransferState::FileTransferStatus;
+  std::set<uint32_t> groups;
+  for (auto& task : transfers_.TransferTasks(remote_)) {
+    if (task.batch) groups.insert(task.file_id);
+    if (!task.parent_id && !history_.count(task.file_id)) window_->set_tasks_expanded(true);
+    if (task.status == Status::Completed && completed_.insert(task.file_id).second)
+      refresh_at_ = now + std::chrono::milliseconds(500);
+    history_[task.file_id] = std::move(task);
+  }
+  std::erase_if(history_, [&](const auto& item) { return item.second.batch && !groups.count(item.first); });
+  std::map<uint32_t, std::vector<const FileInfo*>> children;
+  for (const auto& [_, task] : history_)
+    if (task.parent_id) children[task.parent_id].push_back(&task);
+
+  size_t count = 0, active = 0, failed = 0;
+  std::vector<ui::BrowserTask> rows;
+  for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
+    const auto& [id, task] = *it;
+    if (task.parent_id || dismissed_.count(id)) continue;
+    auto row = TaskRow(task);
+    ++count;
+    active += row.active;
+    failed += row.failed;
+    rows.push_back(std::move(row));
+    if (expanded_tasks_.count(id)) {
+      for (const auto* child : children[id]) rows.push_back(TaskRow(*child));
+    }
+  }
+  const auto summary = std::to_string(count) + Tr(" 项", " items") +
+      (active ? " · " + std::to_string(active) + Tr(" 项进行中", " active") : "") +
+      (failed ? " · " + std::to_string(failed) + Tr(" 项失败", " failed") : "");
+  window_->set_task_summary(S(summary));
+  ui::UpdateModelRows(*tasks_, std::move(rows));
+}
+
+bool FileBrowserWindow::Tick() {
   // Connection lifetime is checked every UI tick, outside the throttled
   // directory/progress refresh. All native window operations stay on this thread.
   if (!SessionConnected()) {
@@ -506,6 +562,11 @@ bool FileBrowserWindow::Tick() {
   const auto now = std::chrono::steady_clock::now();
   if (now < next_sync_) return true;
   next_sync_ = now + std::chrono::milliseconds(150);
+  auto& window = window_->window();
+  if (Visible() && !window.is_fullscreen() && !window.is_maximized()) {
+    if (const auto area = fit_.Changed(window))
+      fit_.Fit(window_, *area, window_work_area::CurrentSize(window));
+  }
   for (auto& event : transfers_.browser().TakeEvents(remote_)) {
     if (!event.id) {
       const bool ok = event.result.value("ok", false);
@@ -594,48 +655,7 @@ bool FileBrowserWindow::Tick() {
     }
     UpdatePane(request.remote); UpdateTree(request.remote);
   }
-  bool new_tasks = false;
-  for (const auto& task : transfers_.BrowserTransfers(remote_)) {
-    new_tasks = new_tasks || (!task.receiving && !history_.count(task.file_id));
-    history_[task.file_id] = task;
-  }
-  if (new_tasks) window_->set_tasks_expanded(true);
-  std::vector<ui::BrowserTask> rows;
-  for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
-    const auto& [id, task] = *it;
-    if (task.status == Status::Completed && completed_.insert(id).second)
-      refresh_at_ = now + std::chrono::milliseconds(500);
-    // Received files still trigger directory refresh, but only this computer's
-    // outgoing transfers appear in the task list and progress notifications.
-    if (task.receiving || dismissed_.count(id)) continue;
-    ui::BrowserTask row{};
-    row.id = static_cast<int>(id); row.name = S(task.file_name); row.receiving = task.receiving;
-    row.size = S(Size(task.file_size));
-    row.active = task.status == Status::Queued || task.status == Status::Sending || task.status == Status::Receiving || task.status == Status::Cancelling;
-    row.failed = task.status == Status::Failed;
-    row.can_cancel = task.status == Status::Queued || task.status == Status::Sending || task.status == Status::Receiving;
-    row.progress = task.status == Status::Completed ? 1.f : task.file_size ? std::clamp(float(task.sent_bytes) / task.file_size, 0.f, 1.f) : 0.f;
-    const auto detail = Tr("已传输 ", "Transferred ") + Size(task.sent_bytes) +
-        (task.rate_bps ? "  ·  " + Size(task.rate_bps / 8) + "/s" : "");
-    row.detail = S(detail);
-    switch (task.status) {
-      case Status::Queued: row.status = S(Tr("排队中", "Queued")); break;
-      case Status::Sending: row.status = S(Tr("发送中 ", "Sending ") + std::to_string(int(row.progress * 100)) + "%"); break;
-      case Status::Receiving: row.status = S(Tr("接收中 ", "Receiving ") + std::to_string(int(row.progress * 100)) + "%"); break;
-      case Status::Completed: row.status = S(Tr("已完成", "Completed")); break;
-      case Status::Failed: row.status = S(Tr("失败 · 请重试", "Failed · Retry")); break;
-      case Status::Cancelling: row.status = S(Tr("正在取消", "Cancelling")); break;
-      case Status::Cancelled: row.status = S(Tr("已取消", "Cancelled")); break;
-    }
-    rows.push_back(row);
-  }
-  const auto active = std::count_if(rows.begin(), rows.end(), [](const auto& task) { return task.active; });
-  const auto failed = std::count_if(rows.begin(), rows.end(), [](const auto& task) { return task.failed; });
-  const auto summary = std::to_string(rows.size()) + Tr(" 项", " items") +
-      (active ? " · " + std::to_string(active) + Tr(" 项进行中", " active") : "") +
-      (failed ? " · " + std::to_string(failed) + Tr(" 项失败", " failed") : "");
-  window_->set_task_summary(S(summary));
-  ui::UpdateModelRows(*tasks_, std::move(rows));
+  UpdateTasks(now);
   if (!window_->get_drag_active() && refresh_at_ != std::chrono::steady_clock::time_point{} && now >= refresh_at_) {
     refresh_at_ = {};
     for (int side = 0; side < 2; ++side)

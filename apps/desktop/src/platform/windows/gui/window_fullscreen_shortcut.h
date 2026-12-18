@@ -8,6 +8,7 @@
 #define _WINDOW_FULLSCREEN_SHORTCUT_H_
 
 #include <functional>
+#include <utility>
 
 #include "windows_fullscreen_shortcut.h"
 
@@ -17,7 +18,10 @@ namespace crossdesk {
 class WindowFullscreenShortcut {
  public:
   ~WindowFullscreenShortcut();
-  bool Start(std::function<bool(HWND)> request);
+  bool Start(std::function<bool(HWND)> request,
+             std::function<void(const MSG&)> observe_release = {});
+  void SetLockKeyHandler(std::function<bool(HWND, int, bool, bool)> handler);
+  void SetKeyboardWakeup(std::function<void()> wake) { keyboard_wakeup_ = std::move(wake); }
   bool InProgress(HWND window) const {
     // The release might have gone to another application during a focus change.
     return window == target_ && shortcut_.InProgress() && (GetAsyncKeyState('F') & 0x8000);
@@ -31,6 +35,9 @@ class WindowFullscreenShortcut {
   HWND target_ = nullptr;
   WindowsFullscreenShortcut shortcut_;
   std::function<bool(HWND)> request_;
+  std::function<void(const MSG&)> observe_release_;
+  std::function<bool(HWND, int, bool, bool)> lock_key_;
+  std::function<void()> keyboard_wakeup_;
 };
 
 }  // namespace crossdesk

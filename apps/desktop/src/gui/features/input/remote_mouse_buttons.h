@@ -12,6 +12,7 @@
 #include <array>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include "input_outcome.h"
 
@@ -21,14 +22,32 @@ namespace crossdesk {
 // controller's down/up must not steal or release an existing drag.
 class RemoteMouseButtons {
  public:
+  // A revoked input session has no buttons left to release. Serialize the
+  // reset with Apply so a down during reauthorization cannot claim a button.
+  void SetEnabled(bool enabled) {
+    std::lock_guard lock(mutex_);
+    enabled_ = enabled;
+    if (!enabled) owners_ = {};
+  }
+
   template <typename Send>
   InputOutcome Apply(const std::string& id, MouseFlag flag, Send send) {
+    return Apply(id, flag, std::move(send), [] { return false; });
+  }
+
+  template <typename Send, typename AlreadyReleased>
+  InputOutcome Apply(const std::string& id, MouseFlag flag, Send send,
+                     AlreadyReleased already_released) {
     if (id.empty()) return InputOutcome::ignored;
     std::lock_guard lock(mutex_);
+    if (!enabled_) return InputOutcome::ignored;
     const int index = MouseButtonIndex(flag);
     if (index < 0) return send();
     auto& owner = owners_[index];
     const bool down = !IsMouseButtonUp(flag);
+    // A native release outside the transport also ends ownership. Reconcile
+    // under the same lock as injection and disconnect cleanup.
+    if (!owner.empty() && already_released()) owner.clear();
     if ((!owner.empty() && owner != id) || (!down && owner.empty()))
       return InputOutcome::ignored;
     // A service timeout may follow successful injection. Retain an attempted
@@ -41,7 +60,7 @@ class RemoteMouseButtons {
 
   template <typename Release>
   bool ReleaseController(const std::string& id, Release release,
-                         unsigned requested_mask = kMouseButtonMask) {
+                         unsigned requested_mask = kAllMouseButtons) {
     if (id.empty()) return true;
     std::lock_guard lock(mutex_);
     unsigned mask = 0;
@@ -54,7 +73,7 @@ class RemoteMouseButtons {
   bool ReleaseAll(Release release) {
     std::lock_guard lock(mutex_);
     // Also clear any backend state retained after a desktop/route transition.
-    return ReleaseLocked(kMouseButtonMask, release);
+    return ReleaseLocked(kAllMouseButtons, release);
   }
 
  private:
@@ -70,6 +89,7 @@ class RemoteMouseButtons {
   }
 
   std::mutex mutex_;
+  bool enabled_ = true;
   std::array<std::string, kMouseButtonCount> owners_;
 };
 

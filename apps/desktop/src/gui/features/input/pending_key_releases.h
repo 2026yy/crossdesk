@@ -7,8 +7,11 @@
 #ifndef _PENDING_KEY_RELEASES_H_
 #define _PENDING_KEY_RELEASES_H_
 
+#include <functional>
+#include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "keyboard_state.h"
@@ -23,7 +26,11 @@ class PendingKeyReleases {
   void Queue(const std::string& id, const PressedKeys& keys) {
     if (keys.empty()) return;
     auto& pending = peers_[id];
-    for (const auto& [code, key] : keys) pending[code] = key;
+    for (const auto& [code, key] : keys) pending[code] = {key, {}};
+  }
+
+  void Queue(const std::string& id, KeyboardKey key, std::function<bool()> retry) {
+    peers_[id][key.Id()] = {key, std::move(retry)};
   }
 
   bool Empty() const { return peers_.empty(); }
@@ -38,9 +45,9 @@ class PendingKeyReleases {
 
   // A confirmed new event supersedes an older pending release of that key,
   // including one belonging to a disconnected controller.
-  void Supersede(int key_code) {
+  void Supersede(KeyboardKeyId id) {
     for (auto it = peers_.begin(); it != peers_.end();) {
-      it->second.erase(key_code);
+      it->second.erase(id);
       if (it->second.empty())
         it = peers_.erase(it);
       else
@@ -54,7 +61,8 @@ class PendingKeyReleases {
     if (peer == peers_.end()) return true;
     auto& keys = peer->second;
     for (auto it = keys.begin(); it != keys.end();) {
-      if (send_up(it->second))
+      const auto& release = it->second;
+      if (release.retry ? release.retry() : send_up(release.key))
         it = keys.erase(it);
       else
         ++it;
@@ -71,7 +79,11 @@ class PendingKeyReleases {
   }
 
  private:
-  std::unordered_map<std::string, PressedKeys> peers_;
+  struct Release {
+    KeyboardKey key;
+    std::function<bool()> retry;
+  };
+  std::unordered_map<std::string, std::map<KeyboardKeyId, Release>> peers_;
 };
 
 }  // namespace crossdesk
