@@ -42,6 +42,10 @@ public:
   ~GuiApplication();
 
   int Run(bool login_launch = false);
+#if defined(__linux__) && !defined(__OHOS__)
+  int RunX11Login(const X11Greeter& greeter);
+  int ServeX11LoginProfile();
+#endif
 #ifdef _WIN32
   int RunUnattended(void* stop_event, UnattendedPower& power);
 #endif
@@ -167,6 +171,9 @@ private:
   void SyncConnectionDialog();
   void SyncPlatformDialogs();
   void SyncStreamWindows();
+  void BindStreamSession(StreamView& view);
+  void BeginStreamRecovery(StreamView& view, bool timed_out);
+  void SyncStreamRecovery(StreamView& view);
   void InitializeStreamWindow(StreamView& view);
   void SetStreamFullscreen(StreamView& view, bool fullscreen);
   void SyncStreamWindow(StreamView& view);

@@ -1,8 +1,8 @@
 # 从源码构建
 
-[返回 README](../README_ZH.md) · [English](BUILD_EN.md)
+[返回 README](README_ZH.md) · [English](BUILD_EN.md)
 
-下文按平台介绍依赖、编译参数、打包和签名。安装包见 [下载页面](../README_ZH.md#download)，版本同步和发布编号见 [版本管理](VERSIONING.md)。
+下文按平台介绍依赖、编译参数、打包和签名。安装包见 [下载页面](README_ZH.md#download)，版本同步和发布编号见 [版本管理](VERSIONING.md)。
 
 克隆仓库后，构建和打包命令均在仓库根目录执行。构建依赖与参数以 [Xmake 配置](../apps/desktop/xmake/options.lua) 和 [CI 工作流](../.github/workflows/build.yml) 为准。`1.4.3` 仅为本地构建示例版本号；调整时请同步修改配置命令与打包参数，避免程序内版本号与安装包不一致。
 
@@ -47,7 +47,7 @@ xmake b crossdesk
 .\apps\desktop\scripts\windows\pkg.ps1 -Arch x86 -Version v1.7.8 -BuildRoot build/installer
 ```
 
-产物为 `apps/desktop/scripts/windows/crossdesk-win-x86-v1.7.8.exe`。构建 x64 安装版时，将上述两处 `x86` 改为 `x64`。完整流程见 [Windows 打包脚本](../apps/desktop/scripts/windows/pkg.ps1) 和 [CI 工作流](../.github/workflows/build.yml)。手动部署时需保留运行库、两个服务辅助程序以及 `usbmmidd_v2` 驱动文件夹（构建后由 xmake 复制到输出目录），见 [Windows 服务说明](../README_ZH.md#windows-service)。
+产物为 `apps/desktop/scripts/windows/crossdesk-win-x86-v1.7.8.exe`。构建 x64 安装版时，将上述两处 `x86` 改为 `x64`。完整流程见 [Windows 打包脚本](../apps/desktop/scripts/windows/pkg.ps1) 和 [CI 工作流](../.github/workflows/build.yml)。手动部署时需保留运行库、两个服务辅助程序以及 `usbmmidd_v2` 驱动文件夹（构建后由 xmake 复制到输出目录），见 [Windows 服务说明](README_ZH.md#windows-service)。
 
 便携构建完成后，使用 `pkg.ps1 -Arch x86 -Version v1.7.8 -Portable` 生成 ZIP。构建工作流分别上传 x86 和 x64 的安装包与便携包，只有 x64 启用 CUDA。桌面版本标签会将四个文件一并发布到 GitHub Release 和下载服务器，并更新 `version.json`。
 
@@ -215,7 +215,7 @@ PipeWire 不属于强制运行时依赖：程序在运行时检测宿主系统�
 ## 通用编译选项
 
 ```text
---USE_CUDA=true/false: 启用 CUDA 硬件编解码，默认不启用。运行时直连 NVENC 13.0 编码需要 NVIDIA 570 或更新驱动，NVDEC 解码单独检测。
+--USE_CUDA=true/false: 启用 CUDA 硬件编解码，默认不启用。NVENC 编码需要支持 Video Codec SDK 12.0 接口的 NVIDIA 驱动。
 --USE_WAYLAND=true/false: 在 Linux 上启用 Wayland/PipeWire 捕获，默认不启用
 --USE_DRM=true/false: 在 Linux 上启用 DRM 捕获，默认不启用
 --CROSSDESK_PORTABLE=true/false: 构建便携版本，默认不启用
@@ -360,3 +360,12 @@ README 的桌面图片直接由当前 Slint UI 渲染，生成命令见 [更新�
 [Android CI](../.github/workflows/build-android.yml) 可手动运行，修改 Android 相关文件的 PR 和主构建工作流也会触发。它上传使用临时调试密钥签名的 Debug APK 和未签名的 Release APK，检查包名、版本、arm64 架构、16 KB 对齐、隐私政策、源码信息和 Debug 签名。Lint、单元测试及设备测试按需在本地运行。
 
 全平台和独立 Android 标签发布都会调用[签名工作流](../.github/workflows/sign-android.yml)，对外提供可直接安装的 Release APK。自行使用 CI 的未签名产物时，按 [Release 签名说明](../apps/android/README.md#release-签名) 签名后再安装。
+
+## 工作流 Action 锁文件
+
+[`.github/workflows/actions.lock`](../.github/workflows/actions.lock) 记录工作流所用每个 Action 的提交，工作流用到的每个 Action 都必须在其中有对应条目。新增或修改 `uses:` 行后，在仓库根目录用 GitHub CLI 扩展重新生成，并与改动一起提交：
+
+```bash
+gh extension install github/gh-actions-lock   # 仅首次
+gh actions-lock
+```

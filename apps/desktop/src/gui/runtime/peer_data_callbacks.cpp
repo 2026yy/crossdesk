@@ -28,6 +28,9 @@
 #include "runtime/gui_runtime.h"
 #include "screen_capturer.h"
 #include "web_clipboard_protocol.h"
+#if defined(__linux__) && !defined(__OHOS__)
+#include "platform/linux/x11_greeter.h"
+#endif
 #ifdef __OHOS__
 #include "platform/harmony/input/system_shortcuts.h"
 #endif
@@ -136,6 +139,7 @@ void PeerEventHandler::OnReceiveDataBuffer(
       runtime->HandleDeviceTrustMessage(remote_id, handler, data, size)) return;
   const auto viewer = runtime->FindRemoteSession(remote_id);
   if (viewer && viewer->peer_events_.get() != handler) return;
+  if (viewer && size) viewer->stream_liveness_.Received();
 #ifdef _WIN32
   if (!viewer && IsFilePayload(source_id, data, size))
     runtime->CountEndpointPayload(remote_id, handler->endpoint_epoch_, false, false, size);
@@ -148,8 +152,7 @@ void PeerEventHandler::OnReceiveDataBuffer(
 #endif
     if (!trusted) return;
   }
-  // The service-owned host runs as SYSTEM. Do not expose filesystem or
-  // clipboard operations in that security context.
+  // A service host must not expose its filesystem or clipboard.
   if (runtime->unattended_host_ &&
       (source_id == runtime->file_label_ ||
        source_id == runtime->file_feedback_label_ ||
@@ -208,6 +211,9 @@ void PeerEventHandler::OnReceiveDataBuffer(
   if (json_str.find("\"automation\"") != std::string::npos) {
     const auto request = nlohmann::json::parse(json_str, nullptr, false);
     if (request.is_object() && request.value("type", nlohmann::json{}) == "automation") {
+#if defined(__linux__) && !defined(__OHOS__)
+      if (runtime->greeter_) return;
+#endif
       if (source_id == runtime->control_data_label_ && runtime->IsAuthorizedController(remote_id))
         runtime->HandleAutomation(remote_id, request);
       return;
@@ -239,7 +245,8 @@ void PeerEventHandler::OnReceiveDataBuffer(
                        bound_peer, wire_id.data(), wire_id.size(),
                        static_cast<MiniRtcVideoQuality>(subscription->quality),
                        subscription->fps == 15 ? 15 : subscription->frame_rate,
-                       MiniRtcVideoDegradationPreferenceBalanced) == 0;
+                       static_cast<MiniRtcVideoDegradationPreference>(
+                           subscription->EncoderPreference())) == 0;
       if (accepted && (!previous || previous->max_bitrate_bps.value_or(0) !=
                                        subscription->max_bitrate_bps.value_or(0)))
         accepted = MiniRtcUpdateVideoBitrateLimit(
@@ -306,6 +313,22 @@ void PeerEventHandler::OnReceiveDataBuffer(
       LOG_ERROR("Failed to parse RemoteAction JSON payload");
     return;
   }
+#if defined(__linux__) && !defined(__OHOS__)
+  if (runtime->greeter_) {
+    switch (remote_action.type) {
+      case ControlType::host_infomation:
+      case ControlType::video_settings:
+      case ControlType::mouse:
+      case ControlType::keyboard:
+      case ControlType::keyboard_state:
+      case ControlType::text_input:
+      case ControlType::display_id:
+        break;
+      default:
+        return;
+    }
+  }
+#endif
 
   if (remote_action.type == ControlType::disconnect_lock_request) {
     if (!viewer && source_id == runtime->control_data_label_)
@@ -354,8 +377,19 @@ void PeerEventHandler::OnReceiveDataBuffer(
         props && source_id == props->control_data_label_ && !props->closing_ &&
         props->connection_status_ == MiniRtcConnectionConnected) {
       std::lock_guard lock(props->display_resolution_mutex_);
-      const auto confirmed = props->display_resolution_.Complete(
-          remote_action.resolution_change, std::move(remote_action.display_resolutions));
+      auto& state = props->display_resolution_;
+      const auto& change = remote_action.resolution_change;
+      if (!state.Matches(change)) {
+        LOG_WARN("Display resolution: ignoring stale reply request={} slot={}",
+                 change.request_id, change.display_id);
+        return;
+      }
+      const auto confirmed = state.Complete(change, std::move(remote_action.display_resolutions));
+      const auto* actual = FindResolutionDisplay(state.displays, change);
+      LOG_INFO("Display resolution: reply request={} slot={} requested={}x{} accepted={} "
+               "present={} current={}x{} pending={}", change.request_id, change.display_id,
+               change.resolution.width, change.resolution.height, change.accepted, actual != nullptr,
+               actual ? actual->current.width : 0, actual ? actual->current.height : 0, state.pending);
       if (confirmed && !runtime->remote_display_settings_.RememberResolution(
                            props->device_preference_key_, *confirmed))
         LOG_WARN("Could not save remote display resolution");
@@ -378,8 +412,6 @@ void PeerEventHandler::OnReceiveDataBuffer(
   }
 
   if (remote_action.type == ControlType::video_settings_status) {
-    // Never restore a legacy policy from a host acknowledgement.
-    remote_action.vs.preference = kAutomaticVideoPreference;
     if (auto props = runtime->FindRemoteSession(remote_id)) {
       if (source_id != props->control_data_label_) return;
       std::lock_guard lock(props->video_settings_mutex_);
@@ -423,8 +455,6 @@ void PeerEventHandler::OnReceiveDataBuffer(
          source_id != kWebControlStream) ||
         !runtime->IsAuthorizedController(remote_id))
       return;
-    // Older Web clients match all request fields against the acknowledgement.
-    // Echo their preference unchanged while always using automatic adaptation.
     const auto& settings = remote_action.vs;
     const auto preview = runtime->preview_subscriptions_.Get(remote_id);
     remote_action.vs.accepted =
@@ -433,13 +463,14 @@ void PeerEventHandler::OnReceiveDataBuffer(
             bound_peer, wire_id.data(), wire_id.size(),
             static_cast<MiniRtcVideoQuality>(settings.quality),
             preview && preview->fps == 15 ? 15 : settings.frame_rate,
-            MiniRtcVideoDegradationPreferenceBalanced) == 0;
+            static_cast<MiniRtcVideoDegradationPreference>(settings.preference)) == 0;
     if (remote_action.vs.accepted)
       runtime->preview_subscriptions_.SetVideoFrameRate(remote_id, settings.frame_rate);
     LOG_INFO(
-        "Video settings: source={} request={} quality={} fps={} accepted={}",
+        "Video settings: source={} request={} quality={} fps={} preference={} "
+        "accepted={}",
         source_id, settings.request_id, settings.quality, settings.frame_rate,
-        remote_action.vs.accepted);
+        settings.preference, remote_action.vs.accepted);
     remote_action.type = ControlType::video_settings_status;
     const auto message = remote_action.to_json();
     PeerSendReliableDataFrameToPeer(bound_peer, message.data(), message.size(),
@@ -601,7 +632,13 @@ void PeerEventHandler::OnReceiveDataBuffer(
     if (is_client_mode) {
       if (props && source_id == props->control_data_label_) {
         std::lock_guard lock(props->display_resolution_mutex_);
-        props->display_resolution_.displays = std::move(remote_action.display_resolutions);
+        auto& state = props->display_resolution_;
+        if (const auto confirmed = state.UpdateDisplays(std::move(remote_action.display_resolutions))) {
+          LOG_INFO("Display resolution: request={} confirmed by host information",
+                   state.requested.request_id);
+          if (!runtime->remote_display_settings_.RememberResolution(props->device_preference_key_, *confirmed))
+            LOG_WARN("Could not save remote display resolution");
+        }
       }
       if (props && source_id == props->control_data_label_) {
         std::lock_guard lock(props->remote_version_mutex_);
@@ -783,6 +820,9 @@ void PeerEventHandler::OnReceiveDataBuffer(
 
 InputOutcome GuiRuntime::ApplyRemoteInput(const std::string& remote_id,
                                   const RemoteAction& remote_action) {
+#if defined(__linux__) && !defined(__OHOS__)
+  if (greeter_ && !greeter_->Active()) return InputOutcome::ignored;
+#endif
   if (!IsAuthorizedController(remote_id)) return InputOutcome::ignored;
   if (remote_action.type == ControlType::mouse && remote_action.m.relative &&
       !HostSupportsRelativeMouse())

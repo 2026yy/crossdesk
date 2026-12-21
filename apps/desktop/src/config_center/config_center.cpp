@@ -241,10 +241,10 @@ int ConfigCenter::Load(LoadMode mode) {
     persist_config_migration = true;
   }
   direct_start_bitrate_bps_ = ReadStartingBitrate(
-      *ini_, section_, "direct_start_bitrate_bps", MiniRtcDefaultStartBitrateBps,
+      *ini_, section_, "direct_start_bitrate_bps", kDefaultDirectStartBitrateBps,
       &ini_->invalid_start_bitrates);
   relay_start_bitrate_bps_ = ReadStartingBitrate(
-      *ini_, section_, "relay_start_bitrate_bps", MiniRtcDefaultStartBitrateBps,
+      *ini_, section_, "relay_start_bitrate_bps", kDefaultRelayStartBitrateBps,
       &ini_->invalid_start_bitrates);
   disable_receiver_padding_probing_ = ini_->GetBoolValue(
       section_, "disable_receiver_padding_probing",
@@ -665,9 +665,9 @@ int ConfigCenter::ApplySharedHostConfig(const std::string& contents, bool* save_
   const auto format = VideoFormatFromSetting(host.GetLongValue(
       section_, "video_encode_format", static_cast<long>(video_encode_format_)));
   const int direct_bps = ReadStartingBitrate(
-      host, section_, "direct_start_bitrate_bps", MiniRtcDefaultStartBitrateBps);
+      host, section_, "direct_start_bitrate_bps", kDefaultDirectStartBitrateBps);
   const int relay_bps = ReadStartingBitrate(
-      host, section_, "relay_start_bitrate_bps", MiniRtcDefaultStartBitrateBps);
+      host, section_, "relay_start_bitrate_bps", kDefaultRelayStartBitrateBps);
   const bool disable_receiver_padding_probing = host.GetBoolValue(
       section_, "disable_receiver_padding_probing",
       kDefaultDisableReceiverPaddingProbing);
@@ -1124,6 +1124,15 @@ int ConfigCenter::SetAutostart(bool enabled) {
       LOG_ERROR("Cannot restore autostart");
     return -1;
   }
+#if defined(__linux__) && !defined(__OHOS__)
+  if (enabled != previous && !platform::SetX11LoginAutostart(enabled)) {
+    LOG_ERROR("Could not configure X11 login access");
+    if (!configure(previous) ||
+        StoreValues({{"enable_autostart", previous ? "true" : "false"}}) != 0)
+      LOG_ERROR("Cannot restore autostart after login service setup failed");
+    return -1;
+  }
+#endif
   enable_autostart_ = enabled;
   return 0;
 #endif

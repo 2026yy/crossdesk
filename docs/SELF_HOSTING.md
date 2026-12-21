@@ -1,6 +1,6 @@
 # 自托管服务器
 
-[返回 README](../README_ZH.md) · [English](SELF_HOSTING_EN.md)
+[返回 README](README_ZH.md) · [English](SELF_HOSTING_EN.md)
 
 CrossDesk 的信令服务与 TURN 中继由独立的 [CrossDesk Server](https://github.com/kunkundi/crossdesk-server) 项目维护。本页说明部署入口与当前客户端的配置方法；服务端文件请使用同一 Release 中的配套版本。
 
@@ -59,7 +59,9 @@ sudo docker compose ps
 
 ## 3. 配置信任证书
 
-客户端通过 TLS 连接信令服务。证书必须覆盖填写的域名 / IP，且被客户端系统信任。使用受信任 CA 签发的证书时按服务端说明配置证书链；使用自签证书时，需要信任自己部署的根证书。
+客户端系统必须信任信令服务器的 TLS 证书。使用受信任 CA 签发的证书时，按服务端说明配置证书链。使用自签证书时，在客户端信任自己部署的根证书。
+
+升级前请检查服务器证书的使用者备用名称（SAN）。客户端填写域名时，需要匹配的 DNS 名称（`dNSName`）。填写 IPv4 或 IPv6 地址时，需要对应的 IP 地址（`iPAddress`）。如果旧证书只在通用名称（CN）中填写了服务器地址，请先换发带有相应 SAN 的证书。
 
 默认的证书生成脚本只将 `EXTERNAL_IP` 写入证书的地址范围，客户端应填写该 IP。改用域名需要配置包含该域名的证书。升级镜像或修改 `.env` 中的 IP 后，启动脚本仍会复用已有证书。如果 iOS 拒绝旧版脚本签发的 3650 天服务器证书，请按服务端指南换证并在设备上信任新根证书。[服务端换证步骤](https://github.com/kunkundi/crossdesk-server/blob/HEAD/docs/DEPLOYMENT.md#certificate-rotation)
 

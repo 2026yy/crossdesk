@@ -37,10 +37,8 @@ bool RemoteDisplaySettingsStore::Load(const std::filesystem::path &path) {
             !std::all_of(value.begin(), value.end(), [](const auto &v) {
               return v.is_number_integer() && v >= 0 && v <= kVideoFrameRates.back();
             })) continue;
-        // Keep the v1 array for older clients, but never restore a retired policy.
-        if (value[2] > 2) continue;
         const VideoSettings settings{value[0].get<int>(), value[1].get<int>(),
-                                     kAutomaticVideoPreference};
+                                     value[2].get<int>()};
         if (ValidVideoSettings(settings)) video_.emplace(device, settings);
       }
     }
@@ -55,6 +53,7 @@ bool RemoteDisplaySettingsStore::Load(const std::filesystem::path &path) {
         };
         read("privacy_screen", saved.privacy_screen);
         read("audio", saved.audio);
+        read("microphone", saved.microphone);
         read("fullscreen", saved.fullscreen);
         read("lock_remote", saved.lock_remote);
       }
@@ -110,9 +109,10 @@ bool RemoteDisplaySettingsStore::RememberVideoSettings(
   std::lock_guard lock(mutex_);
   const auto it = video_.find(device);
   if (it != video_.end() && it->second.quality == settings.quality &&
-      it->second.frame_rate == settings.frame_rate) return true;
+      it->second.frame_rate == settings.frame_rate &&
+      it->second.preference == settings.preference) return true;
   auto updated = video_;
-  updated[device] = {settings.quality, settings.frame_rate, kAutomaticVideoPreference};
+  updated[device] = {settings.quality, settings.frame_rate, settings.preference};
   if (!Save(resolutions_, updated, toolbars_)) return false;
   video_ = std::move(updated);
   return true;
@@ -151,7 +151,8 @@ bool RemoteDisplaySettingsStore::Save(const Resolutions &resolutions,
       json["video_settings"][id] = {settings.quality, settings.frame_rate, settings.preference};
     for (const auto &[id, saved] : toolbars)
       json["toolbar"][id] = {{"privacy_screen", saved.privacy_screen},
-                             {"audio", saved.audio}, {"fullscreen", saved.fullscreen},
+                             {"audio", saved.audio}, {"microphone", saved.microphone},
+                             {"fullscreen", saved.fullscreen},
                              {"lock_remote", saved.lock_remote}};
     const auto text = json.dump(2);
     if (text.size() > kMaxStoreBytes) return false;

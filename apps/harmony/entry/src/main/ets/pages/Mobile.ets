@@ -297,7 +297,7 @@ struct Mobile {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 2 }) {
             ForEach([0, 1, 2], () => {
-              Circle().width(2.5).height(2.5).fill($r('sys.color.font_primary'))
+              Row() {}.width(2.5).height(2.5).borderRadius(1.25).backgroundColor($r('sys.color.font_primary'))
             })
           }.width(26).height(17).justifyContent(FlexAlign.Center)
             .backgroundColor($r('sys.color.background_secondary'))
@@ -500,9 +500,12 @@ struct Mobile {
           itemFontColor: ColorMetrics.resourceColor(this.theme.ink), itemSelectedFontColor: ColorMetrics.resourceColor(this.theme.selectionText)
         }).width('100%')
       }.padding(12).width('100%').backgroundColor(this.theme.surface).borderRadius(26).border({ width: 0.5, color: this.theme.line })
-      this.SectionTitle(tr("画面设置"))
+      this.SectionTitle(tr("画面偏好"))
       Column() {
-        Text(tr("画面质量")).fontSize(14).fontColor(this.theme.ink).width('100%').margin({ bottom: 4 })
+        Text(tr("偏好模式")).fontSize(14).fontColor(this.theme.ink).width('100%').margin({ bottom: 4 })
+        MobileSegment({ labels: [tr("帧率优先"), tr("画质优先"), tr("平衡")], selection: this.state.videoPreference,
+          changed: (i: number) => this.controller?.setPreference(i) })
+        Text(tr("画面质量")).fontSize(14).fontColor(this.theme.ink).width('100%').margin({ top: 12, bottom: 4 })
         MobileSegment({ labels: this.qualityLabels(), selection: this.state.defaultQuality >= 0 ? this.state.defaultQuality : this.state.recommendedQuality,
           changed: (i: number) => this.controller?.setDefaultQuality(i) })
         Text(tr("画面采集帧率")).fontSize(14).fontColor(this.theme.ink).width('100%').margin({ top: 12, bottom: 4 })

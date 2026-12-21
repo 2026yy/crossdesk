@@ -379,15 +379,18 @@ Switching between the system and computer keyboards replaces the panel in place
 in both directions. Opening the system keyboard after it has been hidden keeps
 the normal iOS presentation animation.
 
-The computer keyboard has two pages: **字母数字** for letters and numbers,
-and **符号功能** for punctuation, F1–F12 and navigation. Keys fill each row
-with consistent 5-point horizontal and 6-point vertical gaps; there are no
-fixed keycap size limits or extra spacing around individual rows. The second
-page uses two function-key rows in portrait and one in landscape.
-The two bottom rows keep their height and position when changing pages.
-Shift and Backspace also keep the same width at the ends of the penultimate
-row. Its middle keys fill the remaining width. On Windows hosts, tap Win in
-the last row to open Start, or tap Win+ and then a letter to send a chord. Only the upper rows redistribute the remaining height.
+On iPad, the computer keyboard spans the available width. With at least
+820 points of usable width, all keys fit on one page. Esc and F1–F12 share
+the toolbar, leaving five rows for typing and navigation.
+
+On iPhone and in narrower iPad windows, **字母数字** contains letters and
+numbers, and **符号功能** contains punctuation, F1–F12 and navigation.
+The bottom two rows stay in place when switching pages. Shift and Backspace
+keep their widths at the ends of the penultimate row. In compact height,
+the tabs move into the toolbar and the function keys share one row.
+Both layouts use 5-point horizontal and 6-point vertical gaps. On Windows
+hosts, tap Win to open Start, or tap Win+ and then a letter to send a chord.
+
 Computer-key taps, page changes and keyboard controls use a light impact haptic
 at a fixed intensity of 1.0 alongside the existing pressed-key highlight.
 The public feedback API lets the system decide whether haptics are enabled;
@@ -396,15 +399,15 @@ One feedback generator is reused
 while the keyboard is visible and released when it closes. Haptics require
 supported hardware; the simulator can only verify the feedback trigger.
 Modifiers are selected locally and applied to the next key, then cleared. A
-whole chord is queued as one RTC task and releases modifiers in reverse order. The panel reuses the
-last measured native keyboard height, including the 44-point control row, for
-the current window width and orientation. Before landscape has been measured,
-the iPhone fallback uses a 161-point compact keybed plus the actual bottom safe
-area and the 44-point control row, avoiding the oversized first rotation.
-Measured native heights take precedence over fallback sizes. Horizontal layouts
-put the page selectors in the control row to preserve key height. The bottom
-safe area stays clear. Both keyboards stay docked to the bottom of the screen;
-the computer keyboard has no drag handle or repositioning gesture.
+whole chord is queued as one RTC task and releases modifiers in reverse order.
+
+The panel reuses the last measured native keyboard height for the current
+window width and orientation. On iPad it reserves enough height for the
+key rows, gaps, toolbar, page tabs when present and bottom safe area, even
+when the system keyboard is floating or a hardware keyboard is attached.
+On iPhone, before the first landscape measurement, the panel uses a
+161-point keybed plus the bottom safe area and the 44-point toolbar.
+Both keyboards stay docked to the bottom of the screen.
 Closing the keyboard, switching keyboards, disconnecting or entering the
 background discards unfinished composition and pending callbacks. Already sent
 text remains on the remote computer.
@@ -607,27 +610,29 @@ prevent viewport gestures.
 
 When zoomed in, moving the pointer toward a screen edge pans the video in
 relative and absolute modes, including with an external mouse or a held virtual
-mouse button. At 1×, the video stays in place as the pointer moves, including
-at the edges. Two-finger swipes scroll the remote app at any zoom level.
+mouse button. At 1× with the keyboard closed, pointer movement leaves the video
+in place. Two-finger swipes scroll the remote app at any zoom level.
 Drag with three fingers to pan a zoomed picture manually.
 With the keyboard open at 1× in mouse mode, drag up or down with three fingers
 to see the desktop behind the keyboard, including in fixed-picture mode.
 Closing the keyboard centers the fitted picture again.
-In automatic pan mode, the keyboard leaves space for a line of text around
-the last clicked or tapped point. If there has been no tap at 1×, it reveals the
-bottom row. Native touch uses the same automatic adjustment for the system
+In automatic pan mode at 1×, the app lifts the entire desktop above the keyboard
+when it fits. If space is limited or the view is zoomed in, the app keeps the
+last clicked or tapped point visible, leaving room for a line of text. At 1×
+with no previous tap, it prioritizes the bottom row.
+Native touch uses the same automatic adjustment for the system
 keyboard because finger gestures control the remote app. Pinching while the keyboard is open
 keeps the gesture under the fingers, then reveals the input row again at the
 new zoom level. Closing the keyboard removes this temporary lift from the
 zoomed view. A manual pan while zoomed in keeps the chosen position.
-When zoomed in with the keyboard open, move the cursor toward the top of the
-keyboard toolbar to bring the desktop underneath it into view. This also works
-while dragging with a virtual mouse button held.
+With automatic panning enabled and the keyboard open, move the pointer toward
+the keyboard toolbar to reveal the bottom of the desktop. Move it toward the
+top of the screen to reveal the top. This works at 1× and when zoomed in,
+including while dragging with a virtual mouse button held.
 Panning stops with the pointer movement and retains its position after release.
-Each axis pans only to reveal content beyond that screen edge. Once the image
-edge reaches the screen edge, movement stops on that axis. An axis that already
-fits keeps its existing margins. Pinching back to 1× or switching displays
-restores the centered view.
+Panning stops at the desktop edges. When space allows, the app leaves room for
+the pointer above the keyboard toolbar. Pinching back to 1× or switching
+displays restores the centered view.
 
 ## Touch controls and device validation
 
@@ -822,7 +827,7 @@ preselect an exemption.
 ## Remote shortcuts
 
 More replaces the keybed with Common, Keys, System and Mine groups, using the
-last measured native keyboard height. Copy/Paste and other semantic presets
+same panel size as the computer keyboard. Copy/Paste and other semantic presets
 follow the remote OS: Ctrl on Windows/Linux and Cmd on macOS. Linux system
 presets require an explicit GNOME or KDE Plasma choice. Windows security
 options use the existing Ctrl+Alt+Del service command. Unknown remote platforms

@@ -59,6 +59,8 @@ namespace crossdesk {
 
 #ifdef _WIN32
 class DeviceRegistration;
+#elif defined(__linux__) && !defined(__OHOS__)
+class X11Greeter;
 #endif
 
 // Shared GUI runtime. It owns subsystem controllers and cross-cutting session
@@ -299,7 +301,8 @@ class GuiRuntime : protected gui_detail::GuiState {
   void HandleDisplayResolutionChanges();
   void RestoreHostDisplayResolutions(bool force = false);
   bool ApplyHostDisplayResolution(const DisplayResolutionChange& change,
-                                  std::optional<DisplayResolution> pixel_size = std::nullopt);
+                                  std::optional<DisplayResolution> pixel_size = std::nullopt,
+                                  DisplayResolutionRestoration::Restore* rollback = nullptr);
   void BeginDisplayResolutionStartup(const std::string& id, PeerEventHandler* source);
   void ReceiveDisplayResolutionStartup(const std::string& id, PeerEventHandler* source,
       std::vector<DisplayResolutionPreference> preferences);
@@ -368,6 +371,9 @@ class GuiRuntime : protected gui_detail::GuiState {
   PrivacyController privacy_;
   // Set before initializing callbacks; immutable for the process lifetime.
   bool unattended_host_ = false;
+#if defined(__linux__) && !defined(__OHOS__)
+  const X11Greeter* greeter_ = nullptr;
+#endif
 #if CROSSDESK_HAS_DEVICE_CLI
   bool UpdateMaintenanceActive() const;
   bool device_cli_only_ = false;
@@ -415,7 +421,8 @@ class GuiRuntime : protected gui_detail::GuiState {
   static HostPlatform ClientPlatform();
   bool SupportsClipboardWriteAck() const;
   nlohmann::json BuildHostInformation(bool advertise_trust = false,
-      const std::vector<DisplayResolutionPreference>& preferences = {});
+      const std::vector<DisplayResolutionPreference>& preferences = {},
+      const std::vector<DisplayResolutionInfo>* resolutions = nullptr);
   void RefreshHostCapabilities();
   void AnnounceHostCapabilities(const std::string& id);
   void SendHostInformation(const std::string& id, nlohmann::json information);
@@ -498,7 +505,16 @@ class GuiRuntime : protected gui_detail::GuiState {
     std::weak_ptr<PeerEventHandler> source;
     DisplayResolutionChange change;
     uint64_t epoch;
+    uint64_t next_check = 0;
+#ifdef _WIN32
+    uint64_t verify_until = 0;
+    DisplayResolutionRestoration::Restore rollback;
+#endif
   };
+#ifdef _WIN32
+  bool VerifyWindowsDisplayResolution(PendingDisplayResolution& command, RemoteAction& reply);
+#endif
+  static constexpr size_t kMaxDisplayResolutionCommands = 32;
   std::mutex display_resolution_commands_mutex_;
   std::deque<PendingDisplayResolution> display_resolution_commands_;
   struct InitialDisplayResolutions {
@@ -510,6 +526,9 @@ class GuiRuntime : protected gui_detail::GuiState {
   uint64_t next_display_resolution_startup_ = 0;
   std::vector<DisplayResolutionInfo> last_display_resolutions_;
   uint64_t next_display_resolution_poll_ = 0;
+#ifdef _WIN32
+  std::atomic<bool> display_geometry_changed_{false};
+#endif
 #if defined(__linux__) && !defined(__OHOS__)
   uint64_t last_randr_generation_ = 0;
 #endif

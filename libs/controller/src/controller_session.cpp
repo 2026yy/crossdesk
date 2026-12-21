@@ -102,7 +102,7 @@ MiniRtcParams ControllerSession::Parameters() {
   p.video_quality = MiniRtcVideoQualityLow;
   p.video_frame_rate = 30;
   p.video_degradation_preference =
-      MiniRtcVideoDegradationPreferenceBalanced;
+      MiniRtcVideoDegradationPreferenceMaintainResolution;
   p.on_signal_status = Signal;
   p.on_connection_status = Connection;
   p.on_net_status_report = Network;
@@ -488,6 +488,9 @@ void ControllerSession::Preview() {
   // The encoder cadence is independently specified by frame_rate.
   s.frame_rate = options_.fps <= 30 ? 30 : 60;
   if (options_.fps > 60 && high_frame_rate_) s.frame_rate = options_.fps;
+  // Preserve desktop text detail at every cadence, including 30 FPS previews.
+  s.preference =
+      static_cast<int>(MiniRtcVideoDegradationPreferenceMaintainResolution);
   s.audio = audio_enabled_;
   s.quality = options_.quality;
   if (resolution_) {
@@ -542,7 +545,7 @@ bool ControllerSession::Pointer(float x, float y, int flag, int wheel) {
       flag >= 2 && flag <= 6 && !(flag & 1) && buttons_.count(flag - 1);
   if ((!control_ && !releasing) || !Connected() || !std::isfinite(x) ||
       !std::isfinite(y) || x < 0 || y < 0 || x > 1 || y > 1 || flag < 0 || flag > 8 ||
-      std::abs(int64_t(wheel)) > 1200)
+      !ValidWheelSteps(wheel))
     return false;
   RemoteAction a{};
   a.type = mouse;

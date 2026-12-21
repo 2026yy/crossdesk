@@ -298,6 +298,7 @@ inline int ApplyMainWindowStrings(
   strings.set_download(Text(localization::manual_download[language]));
   strings.set_install_update(Text(localization::install_update[language]));
   strings.set_retry_update(Text(localization::retry_update[language]));
+  strings.set_update_waiting(Text(localization::update_download_retry[language]));
   strings.set_install_update_confirm(
       Text(localization::install_update_confirm[language]));
   strings.set_input_password(Text(localization::input_password[language]));
@@ -420,10 +421,18 @@ inline int ApplyStreamWindowStrings(
   strings.set_video_quality(Text(localization::video_quality[language]));
   strings.set_frame_rate(Text(localization::video_frame_rate[language]));
   strings.set_remote_resolution(Text(localization::resolution[language]));
+  strings.set_adaptation_policy(
+      Text(localization::video_adaptation_policy[language]));
   strings.set_quality_low(Text(localization::video_quality_low[language]));
   strings.set_quality_medium(
       Text(localization::video_quality_medium[language]));
   strings.set_quality_high(Text(localization::video_quality_high[language]));
+  strings.set_priority_frame_rate(
+      Text(localization::video_priority_frame_rate[language]));
+  strings.set_priority_quality(
+      Text(localization::video_priority_quality[language]));
+  strings.set_priority_balanced(
+      Text(localization::video_priority_balanced[language]));
   strings.set_audio(Text(localization::audio_capture[language]));
   strings.set_clipboard_enable(Text(localization::clipboard_enable[language]));
   strings.set_clipboard_disable(Text(localization::clipboard_disable[language]));
@@ -457,8 +466,7 @@ inline int ApplyStreamWindowStrings(
   strings.set_stats_in(Text(localization::in[language]));
   strings.set_stats_out(Text(localization::out[language]));
   strings.set_stats_loss_rate(Text(localization::loss_rate[language]));
-  strings.set_display_fps_label(Text(localization::Literal("显示帧率", language)));
-  strings.set_decode_fps_label(Text(localization::Literal("解码帧率", language)));
+  strings.set_fps_label(Text(localization::Literal("帧率", language)));
   strings.set_target_fps_label(Text(localization::Literal("目标帧率", language)));
   strings.set_stats_resolution(Text(localization::resolution[language]));
   strings.set_stats_video_latency(Text(localization::video_latency[language]));

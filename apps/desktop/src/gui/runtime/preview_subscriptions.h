@@ -9,6 +9,7 @@
 
 #include <preview_subscription.h>
 
+#include <algorithm>
 #include <chrono>
 #include <mutex>
 #include <string>

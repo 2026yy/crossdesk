@@ -28,6 +28,7 @@
 #include "capture_backend_policy.h"
 #include "privacy_controller.h"
 // Relative: platform include directories stay private to the capture target.
+#include "../privacy/privacy_display_off.h"
 #include "../virtual_display/virtual_display_provisioner.h"
 #include "../service/shared_capture_configuration.h"
 #include "headless_recovery.h"
@@ -86,9 +87,18 @@ class ScreenCapturerWin : public ScreenCapturer {
 
  private:
   // Outlives each backend, including replacement sessions after fallback.
-  std::atomic<int> capture_frame_rate_{60};
+  const std::shared_ptr<std::atomic<int>> capture_frame_rate_ = std::make_shared<std::atomic<int>>(60);
   std::atomic<const char*> delivered_method_{""};
   std::unique_ptr<ScreenCapturer> impl_;
+  // A stalled DXGI worker may still own a duplication while WGC/GDI starts.
+  // Revoke its callbacks before transferring ownership to the cleanup task.
+  struct BackendDelivery {
+    std::mutex mutex;
+    std::atomic<bool> committed{false};
+  };
+  std::shared_ptr<BackendDelivery> dxgi_delivery_;
+  std::future<std::unique_ptr<ScreenCapturer>> retiring_dxgi_;
+  void RetireDxgi(std::unique_ptr<ScreenCapturer> backend, bool keep_stopped);
   // Serializes backend replacement (secure-desktop recovery runs on the
   // management thread) against the public entry points that dereference it.
   // Lock order: impl_mutex_ before alias_mutex_; never the reverse.
@@ -127,7 +137,12 @@ class ScreenCapturerWin : public ScreenCapturer {
   std::atomic<bool> display_probe_requested_{false};
   ULONGLONG next_idle_display_probe_ = 0;
   ULONGLONG last_display_probe_tick_ = 0;
+  PrivacyOutputState last_privacy_output_ = PrivacyOutputState::inactive;
   ULONGLONG last_capture_retry_tick_ = 0;
+  // Management thread only. Never alternate backends on cursor blinks.
+  bool cursor_fallback_active_ = false;
+  bool cursor_retry_used_ = false;
+  ULONGLONG cursor_safe_since_ = 0;
   HeadlessRecovery headless_recovery_;
   bool prefer_closed_panel_gdi_ = false;
   DisplayReturnRecovery display_return_recovery_;
@@ -191,10 +206,12 @@ class ScreenCapturerWin : public ScreenCapturer {
                          bool from_secure_desktop = false);
   void RequestStop();
   int FinishStop();
-  bool RestartCaptureBackendAfterSecureDesktop();
+  bool RestartCaptureBackendAfterSecureDesktop(bool isolated);
   void CheckCaptureProgress(ULONGLONG now);
   void CheckDisplayPresence(ULONGLONG now);
   void RestorePhysicalDisplay();
+  void SavePrivacyStreamMappingLocked();
+  bool BindIsolatedDisplay(int monitor_index);
   int RestorePrivacyStreamMapping();
   void RestorePhysicalDisplayMode();
   // Virtual display provisioning runs off the caller's thread.
